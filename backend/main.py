@@ -19,7 +19,7 @@ async def list_routes():
 
 
 # Configure CORS origins from environment variable or default
-origins_env = os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:3000")
+origins_env = os.getenv("CORS_ORIGINS", "http://localhost:3000")
 origins = [origin.strip() for origin in origins_env.split(",") if origin.strip()]
 
 app.add_middleware(
