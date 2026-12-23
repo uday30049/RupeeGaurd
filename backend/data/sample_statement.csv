@@ -1,0 +1,26 @@
+TransactionID,Date,Merchant,Category,Amount,Mode,Notes,fraud_flag,Status,sender_state,device_type
+TID10001,2026-01-01 02:15,QuickEats,Food,540,UPIAutoPay,Payment at odd hour,1,Success,Karnataka,Mobile
+TID10002,2026-01-01 12:00,QuickEats,Food,540,UPIAutoPay,Regular payment,0,Success,Karnataka,Mobile
+TID10003,2026-01-01 23:00,GiftStore,Shopping,15000,UPIAutoPay,High-value payment late night,1,Success,Maharashtra,Mobile
+TID10004,2026-01-01 09:00,FitnessPlus,Subscription,999,CreditCard,Monthly subscription,0,Success,Delhi,Desktop
+TID10005,2026-01-01 09:30,FitnessPlus,Subscription,1500,CreditCard,Price hike noticed,0,Success,Delhi,Desktop
+TID10006,2026-01-02 10:00,QuickEats,Food,540,UPIAutoPay,Duplicate charge candidate,0,FAILED,Karnataka,Mobile
+TID10007,2026-01-02 10:05,QuickEats,Food,540,UPIAutoPay,Duplicate charge candidate retry,0,FAILED,Karnataka,Mobile
+TID10008,2026-01-02 10:10,QuickEats,Food,540,UPIAutoPay,Duplicate charge candidate retry2,0,FAILED,Karnataka,Mobile
+TID10009,2026-01-03 14:00,SuperMart,Grocery,120000,UPIAutoPay,Unusually high spending,1,Success,Maharashtra,Mobile
+TID10010,2026-01-03 14:05,SuperMart,Grocery,540,UPIAutoPay,Regular spending,0,Success,Maharashtra,Mobile
+TID10011,2026-01-04 09:00,StreamFlix,Subscription,299,UPIAutoPay,Monthly subscription,0,Success,Tamil Nadu,Mobile
+TID10012,2026-01-04 23:30,StreamFlix,Subscription,13400,UPIAutoPay,Late night spike amount,1,Success,Tamil Nadu,Mobile
+TID10013,2026-01-05 08:00,BigBank,Fees,1180,CreditCard,Annual fee,0,Success,Delhi,Desktop
+TID10014,2026-01-05 08:00,BigBank,Fees,1180,CreditCard,Duplicate annual fee,0,FAILED,Delhi,Desktop
+TID10015,2026-01-05 20:00,FuelExpress,Fuel,1500,CreditCard,Fuel fill-up,0,Success,Karnataka,Mobile
+TID10016,2026-01-05 20:30,FuelExpress,Fuel,1500,CreditCard,Fuel fill-up retry,0,FAILED,Karnataka,Mobile
+TID10017,2026-01-06 21:00,GiftBox,Gift,850,UPIAutoPay,Gift purchase,0,Success,Karnataka,Mobile
+TID10018,2026-01-06 21:05,GiftBox,Gift,850,UPIAutoPay,Gift purchase retry,0,FAILED,Karnataka,Mobile
+TID10019,2026-01-07 11:00,MusicNow,Subscription,299,UPIAutoPay,Monthly music streaming,0,Success,Maharashtra,Desktop
+TID10020,2026-01-07 11:10,MusicNow,Subscription,299,UPIAutoPay,Monthly music streaming retry,0,FAILED,Maharashtra,Desktop
+TID10021,2026-01-08 22:00,Basketly,Subscription,399,UPIAutoPay,Grocery delivery subscription,0,Success,Tamil Nadu,Mobile
+TID10022,2026-01-08 22:05,Basketly,Subscription,399,UPIAutoPay,Grocery delivery subscription retry,0,FAILED,Tamil Nadu,Mobile
+TID10023,2026-01-09 12:00,SuperMart,Grocery,1250,UPIAutoPay,Monthly grocery,0,Success,Maharashtra,Mobile
+TID10024,2026-01-09 12:15,SuperMart,Grocery,1250,UPIAutoPay,Monthly grocery retry,0,FAILED,Maharashtra,Mobile
+TID10025,2026-01-10 23:59,StreamFlix,Subscription,649,UPIAutoPay,Price hike final,1,Success,Tamil Nadu,Mobile

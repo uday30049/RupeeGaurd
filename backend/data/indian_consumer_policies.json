@@ -1,0 +1,28 @@
+{
+  "policies": [
+    {
+      "id": "rbi-emandaate",
+      "title": "RBI E-Mandate Rules",
+      "description": "E-Mandate rules ensure consent and transparency in recurring payments via UPI AutoPay.",
+      "details": "Merchants must notify customers 2 weeks before any price hike and obtain explicit consent for changes.",
+      "applicable_for": ["UPI AutoPay"],
+      "refund_window_days": 7
+    },
+    {
+      "id": "cc-fee-reversal",
+      "title": "Credit Card Fee Reversal Norms",
+      "description": "Banks should waive annual and late fees on request after first incidence.",
+      "details": "Customers can request fee waiver citing bank's goodwill policy.",
+      "applicable_for": ["CreditCard"],
+      "refund_window_days": 30
+    },
+    {
+      "id": "merchant-refund",
+      "title": "Standard Merchant Refund Window",
+      "description": "Merchants typically offer refund windows of 5-14 days.",
+      "details": "Users can request refunds or cancellations within the refund window.",
+      "applicable_for": ["UPI AutoPay", "CreditCard"],
+      "refund_window_days": 14
+    }
+  ]
+}
