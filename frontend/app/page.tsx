@@ -1,4 +1,3 @@
-
 "use client";
 
 import React from "react";
@@ -36,6 +35,10 @@ interface AnalyzeResponse {
   execution_logs: string[];
   drafted_emails?: Record<string, string>;
 }
+
+const API_URL = (
+  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000"
+).replace(/\/+$/, "");
 
 function formatINR(value: number): string {
   return `₹${(value ?? 0).toLocaleString("en-IN", {
@@ -102,7 +105,7 @@ export default function HomePage() {
 
       try {
         const res = await fetch(
-          "http://127.0.0.1:8000/api/analyze",
+          `${API_URL}/api/analyze`,
           {
             method: "POST",
             body: formData,
@@ -206,7 +209,7 @@ export default function HomePage() {
 
     try {
       const res = await fetch(
-        "http://127.0.0.1:8000/api/case-chat",
+        `${API_URL}/api/case-chat`,
         {
           method: "POST",
           headers: {
@@ -285,8 +288,8 @@ export default function HomePage() {
       <div className="flex justify-between items-center mb-6 flex-wrap gap-4">
 
         <h1 className="text-xl font-bold">
-  RupeeGuard — AI-Powered UPI Fraud & Dispute Investigator
-</h1>
+          RupeeGuard — AI-Powered UPI Fraud & Dispute Investigator
+        </h1>
 
         <div className="flex items-center gap-4 flex-wrap">
 
