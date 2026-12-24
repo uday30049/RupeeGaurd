@@ -1,4 +1,5 @@
 import pandas as pd
+from backend.graph import audit_state
 from backend.graph.audit_state import AuditState
 
 from fastapi import HTTPException
@@ -93,6 +94,7 @@ def auditor_node(audit_state: AuditState) -> AuditState:
     else:
         audit_state['execution_logs'].append("Skipping fee waiver candidate analysis due to missing required columns.")
 
-    audit_state['flagged_anomalies'] = flagged
+    audit_state['auditor_findings'] = flagged
+    audit_state['flagged_anomalies'] = flagged.copy()
     audit_state['execution_logs'].append(f"Audit Node: Flagged {len(flagged)} anomalies.")
     return audit_state

@@ -1,4 +1,6 @@
-import './globals.css';
+
+import "./globals.css";
+import AppShell from "../components/AppShell";
 
 export const metadata = {
   title: "RupeeGuard",
@@ -6,11 +8,15 @@ export const metadata = {
     "AI-powered UPI fraud detection, transaction investigation, and dispute resolution.",
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default function RootLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
   return (
     <html lang="en">
       <body>
-        {children}
+        <AppShell>{children}</AppShell>
       </body>
     </html>
   );

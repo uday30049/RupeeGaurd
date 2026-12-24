@@ -1,22 +1,56 @@
-import json
+
 import numpy as np
 import pandas as pd
 
 
 # --------------------------------------------------
-# HELPER FUNCTION
+# HELPER FUNCTIONS
 # --------------------------------------------------
 
 def get_safe_value(row, *column_names, default=""):
-
     for column in column_names:
-
         value = row.get(column)
 
         if value is not None and pd.notna(value):
             return value
 
     return default
+
+
+def get_status_columns(df):
+    return [
+        col
+        for col in [
+            "Status",
+            "status",
+            "transaction_status",
+            "Transaction_Status"
+        ]
+        if col in df.columns
+    ]
+
+
+def get_sender_column(df):
+    return next(
+        (
+            col for col in [
+                "Sender UPI ID",
+                "sender_upi_id"
+            ]
+            if col in df.columns
+        ),
+        None
+    )
+
+
+def get_merchant_column(df):
+    return next(
+        (
+            col for col in ["Merchant", "merchant"]
+            if col in df.columns
+        ),
+        None
+    )
 
 
 # --------------------------------------------------
@@ -28,8 +62,8 @@ class ComputeStatisticalBaselineTool:
     name = "compute_statistical_baseline"
 
     description = (
-        "Compute statistical baseline comparing transaction amount "
-        "and timestamp against norms in dataset."
+        "Compare transaction amount and timestamp "
+        "against statistical dataset baselines."
     )
 
     def __init__(self, df: pd.DataFrame):
@@ -40,15 +74,16 @@ class ComputeStatisticalBaselineTool:
         txns = self.df
 
         row_matches = txns.loc[
-            txns["TransactionID"] == transaction_id
+            txns["TransactionID"].astype(str) == str(transaction_id)
         ]
 
         if row_matches.empty:
-            return f"TransactionID {transaction_id} not found."
+            return ""
 
         row = row_matches.iloc[0]
 
         amount = row["Amount"]
+        timestamp = row["Date"]
 
         merchant = get_safe_value(
             row,
@@ -57,16 +92,8 @@ class ComputeStatisticalBaselineTool:
             default="unknown"
         )
 
-        timestamp = pd.to_datetime(
-            row["Date"],
-            errors="coerce"
-        )
-
-        if pd.isna(amount) or pd.isna(timestamp):
-            return (
-                "Transaction data incomplete for "
-                "statistical assessment."
-            )
+        if pd.isna(amount):
+            return ""
 
         amounts = pd.to_numeric(
             txns["Amount"],
@@ -74,76 +101,61 @@ class ComputeStatisticalBaselineTool:
         ).dropna()
 
         if amounts.empty:
-            return (
-                "Transaction data incomplete for "
-                "statistical assessment."
-            )
+            return ""
 
         mean_amount = amounts.mean()
+        p95_amount = np.percentile(amounts, 95)
 
-        p95_amount = np.percentile(
-            amounts,
-            95
-        )
+        merchant_col = get_merchant_column(txns)
 
-        if "Merchant" in txns.columns:
+        if merchant_col:
 
-            cat_amounts = pd.to_numeric(
+            merchant_amounts = pd.to_numeric(
                 txns.loc[
-                    txns["Merchant"] == merchant,
+                    txns[merchant_col] == merchant,
                     "Amount"
                 ],
                 errors="coerce"
             ).dropna()
 
         else:
-            cat_amounts = pd.Series(
-                dtype="float64"
-            )
+            merchant_amounts = pd.Series(dtype="float64")
 
-        cat_mean = (
-            cat_amounts.mean()
-            if not cat_amounts.empty
+        merchant_mean = (
+            merchant_amounts.mean()
+            if not merchant_amounts.empty
             else mean_amount
         )
 
-        risk_messages = []
+        evidence = []
 
         if amount > 3 * mean_amount:
-
-            risk_messages.append(
-                f"Amount {amount} is > 3x mean "
-                f"{mean_amount:.2f}."
+            evidence.append(
+                f"Amount ₹{amount:.2f} exceeds 3 times "
+                f"the dataset average of ₹{mean_amount:.2f}."
             )
 
         if amount > p95_amount:
-
-            risk_messages.append(
-                f"Amount {amount} exceeds 95th percentile "
-                f"{p95_amount:.2f}."
+            evidence.append(
+                f"Amount ₹{amount:.2f} exceeds the "
+                f"95th percentile of ₹{p95_amount:.2f}."
             )
 
-        if amount > 3 * cat_mean:
-
-            risk_messages.append(
-                f"Amount {amount} is > 3x average for merchant "
-                f"{merchant} ({cat_mean:.2f})."
+        if amount > 3 * merchant_mean:
+            evidence.append(
+                f"Amount ₹{amount:.2f} exceeds 3 times "
+                f"the average for merchant {merchant} "
+                f"(₹{merchant_mean:.2f})."
             )
 
-        if 0 <= timestamp.hour <= 5:
-
-            risk_messages.append(
-                f"Transaction time {timestamp.hour} "
-                "is in odd hours (0-5 AM)."
+        if pd.notna(timestamp) and 0 <= timestamp.hour <= 5:
+            evidence.append(
+                f"Transaction occurred at "
+                f"{timestamp.strftime('%H:%M')}, "
+                "within the unusual 12 AM–5 AM time window."
             )
 
-        if risk_messages:
-            return "; ".join(risk_messages)
-
-        return (
-            "Transaction appears normal within "
-            "statistical baselines."
-        )
+        return "; ".join(evidence)
 
     def run(self, transaction_id: str) -> str:
         return self._run(transaction_id)
@@ -158,8 +170,8 @@ class CheckFailureAndVelocityPatternsTool:
     name = "check_failure_and_velocity_patterns"
 
     description = (
-        "Checks repeated failed attempts, rapid bursts, or unusual "
-        "state/device jumps for sender/merchant/UPI ID."
+        "Checks repeated failed attempts by the same sender "
+        "and rapid transaction bursts by the same sender."
     )
 
     def __init__(self, df: pd.DataFrame):
@@ -170,73 +182,33 @@ class CheckFailureAndVelocityPatternsTool:
         txns = self.df
 
         row_matches = txns.loc[
-            txns["TransactionID"] == transaction_id
+            txns["TransactionID"].astype(str) == str(transaction_id)
         ]
 
         if row_matches.empty:
-            return f"TransactionID {transaction_id} not found."
+            return ""
 
         row = row_matches.iloc[0]
 
-        sender_state = row.get("sender_state")
-        device_type = row.get("device_type")
+        sender_col = get_sender_column(txns)
+        status_columns = get_status_columns(txns)
 
-        merchant = get_safe_value(
-            row,
-            "Merchant",
-            "merchant",
-            default=None
-        )
+        evidence = []
 
-        # Identify the available status column.
-        status_col = next(
-            (
-                col
-                for col in [
-                    "Status",
-                    "status",
-                    "transaction_status"
-                ]
-                if col in txns.columns
-            ),
-            None
-        )
+        if sender_col and status_columns:
 
-        # Identify the available sender column.
-        sender_col = next(
-            (
-                col
-                for col in [
-                    "Sender UPI ID",
-                    "sender_upi_id"
-                ]
-                if col in txns.columns
-            ),
-            None
-        )
+            sender = row.get(sender_col)
 
-        sender = (
-            row.get(sender_col)
-            if sender_col
-            else None
-        )
+            if pd.notna(sender):
 
-        failed_retry_messages = []
+                sender_mask = txns[sender_col] == sender
 
-        # Check repeated failed attempts.
-        if status_col:
-
-            statuses = (
-                txns[status_col]
-                .fillna("")
-                .astype(str)
-                .str.upper()
-            )
-
-            if sender_col and pd.notna(sender):
-
-                sender_mask = (
-                    txns[sender_col] == sender
+                statuses = (
+                    txns[status_columns[0]]
+                    .fillna("")
+                    .astype(str)
+                    .str.strip()
+                    .str.upper()
                 )
 
                 sender_failed = int(
@@ -247,190 +219,63 @@ class CheckFailureAndVelocityPatternsTool:
                 )
 
                 if sender_failed > 1:
-
-                    failed_retry_messages.append(
-                        f"Sender has {sender_failed} "
-                        "FAILED attempts."
+                    evidence.append(
+                        f"Sender has {sender_failed} FAILED "
+                        "transaction attempts in the dataset."
                     )
 
-            if (
-                "Merchant" in txns.columns
-                and merchant is not None
-                and pd.notna(merchant)
-            ):
+        if sender_col:
 
-                merchant_mask = (
-                    txns["Merchant"] == merchant
+            sender = row.get(sender_col)
+            timestamp = row["Date"]
+
+            if pd.notna(sender) and pd.notna(timestamp):
+
+                sender_transactions = txns.loc[
+                    txns[sender_col] == sender
+                ]
+
+                sender_dates = pd.to_datetime(
+                    sender_transactions["Date"],
+                    errors="coerce"
                 )
 
-                merchant_failed = int(
+                window_start = (
+                    timestamp - pd.Timedelta(minutes=5)
+                )
+
+                window_end = (
+                    timestamp + pd.Timedelta(minutes=5)
+                )
+
+                burst_count = int(
                     (
-                        merchant_mask
-                        & (statuses == "FAILED")
+                        (sender_dates >= window_start)
+                        & (sender_dates <= window_end)
                     ).sum()
                 )
 
-                if merchant_failed > 1:
-
-                    failed_retry_messages.append(
-                        f"Merchant has {merchant_failed} "
-                        "FAILED attempts."
+                if burst_count > 3:
+                    evidence.append(
+                        f"Rapid transaction burst: sender made "
+                        f"{burst_count} transactions within a "
+                        "10-minute window around this transaction."
                     )
 
-        # Check rapid transaction bursts within five minutes.
-        txns_time = txns.copy()
-
-        txns_time["Date"] = pd.to_datetime(
-            txns_time["Date"],
-            errors="coerce"
-        )
-
-        date_val = pd.to_datetime(
-            row["Date"],
-            errors="coerce"
-        )
-
-        if (
-            pd.notna(date_val)
-            and "Merchant" in txns_time.columns
-            and merchant is not None
-            and pd.notna(merchant)
-        ):
-
-            time_window = (
-                date_val + pd.Timedelta(minutes=5)
-            )
-
-            burst_mask = (
-                (txns_time["Merchant"] == merchant)
-                & (txns_time["Date"] >= date_val)
-                & (txns_time["Date"] <= time_window)
-            )
-
-            burst_txns = txns_time.loc[
-                burst_mask
-            ]
-
-            if len(burst_txns) > 3:
-
-                failed_retry_messages.append(
-                    f"Rapid transaction burst: "
-                    f"{len(burst_txns)} txns within 5 mins."
-                )
-
-        # Check unusual sender states.
-        if "sender_state" in txns.columns:
-
-            unique_states = (
-                txns["sender_state"]
-                .dropna()
-                .unique()
-            )
-
-        else:
-            unique_states = []
-
-        if (
-            sender_state is not None
-            and pd.notna(sender_state)
-            and sender_state not in unique_states
-        ):
-
-            failed_retry_messages.append(
-                f"Sender state {sender_state} "
-                "unusual for dataset."
-            )
-
-        # Check unusual device types.
-        if "device_type" in txns.columns:
-
-            unique_devices = (
-                txns["device_type"]
-                .dropna()
-                .unique()
-            )
-
-        else:
-            unique_devices = []
-
-        if (
-            device_type is not None
-            and pd.notna(device_type)
-            and device_type not in unique_devices
-        ):
-
-            failed_retry_messages.append(
-                f"Device type {device_type} "
-                "unusual for dataset."
-            )
-
-        if failed_retry_messages:
-            return "; ".join(failed_retry_messages)
-
-        return "No failure or velocity anomalies detected."
+        return "; ".join(evidence)
 
     def run(self, transaction_id: str) -> str:
         return self._run(transaction_id)
 
 
 # --------------------------------------------------
-# TOOL 3: RBI COMPLIANCE KNOWLEDGE BASE
-# --------------------------------------------------
-
-class QueryRBIComplianceKBTool:
-
-    name = "query_rbi_compliance_kb"
-
-    description = (
-        "Searches RBI consumer protection policies knowledge base "
-        "for relevant rules."
-    )
-
-    def __init__(self, kb_path: str):
-
-        with open(
-            kb_path,
-            "r",
-            encoding="utf-8"
-        ) as file:
-
-            self.kb = json.load(file)
-
-    def _run(self, transaction_id: str) -> str:
-
-        result_texts = []
-
-        for policy in self.kb.get("policies", []):
-
-            title = policy.get("title", "")
-            details = policy.get("details", "")
-
-            result_texts.append(
-                f"{title}: {details}"
-            )
-
-        if result_texts:
-            return "; ".join(result_texts)
-
-        return "No RBI compliance policies found."
-
-    def run(self, transaction_id: str) -> str:
-        return self._run(transaction_id)
-
-
-# --------------------------------------------------
-# SUBGUARD INVESTIGATION GRAPH
+# INVESTIGATION ENGINE
 # --------------------------------------------------
 
 class SubGuardStateGraph:
 
     def __init__(self):
-
         self.df = None
-
-        self.kb_path = (
-            "backend/data/indian_consumer_policies.json"
-        )
 
     def run(self, audit_state: dict) -> dict:
 
@@ -441,21 +286,18 @@ class SubGuardStateGraph:
 
         self.df = pd.DataFrame(raw_txns)
 
-        # Handle empty transaction data.
         if self.df.empty:
 
             audit_state.setdefault(
                 "execution_logs",
                 []
-            ).append(
-                "No transactions to analyze."
-            )
+            ).append("No transactions to analyze.")
 
-            audit_state["flagged_anomalies"] = []
+            audit_state["investigator_findings"] = []
 
             return audit_state
 
-        # Validate columns BEFORE accessing them.
+        # Validate required columns.
         required_columns = [
             "TransactionID",
             "Amount",
@@ -463,19 +305,17 @@ class SubGuardStateGraph:
         ]
 
         missing_columns = [
-            col
-            for col in required_columns
+            col for col in required_columns
             if col not in self.df.columns
         ]
 
         if missing_columns:
-
             raise ValueError(
                 "Missing required transaction columns: "
                 + ", ".join(missing_columns)
             )
 
-        # Convert transaction dates and amounts.
+        # Normalize data.
         self.df["Date"] = pd.to_datetime(
             self.df["Date"],
             errors="coerce"
@@ -486,6 +326,10 @@ class SubGuardStateGraph:
             errors="coerce"
         )
 
+        status_columns = get_status_columns(self.df)
+        sender_col = get_sender_column(self.df)
+        merchant_col = get_merchant_column(self.df)
+
         # Initialize tools.
         baseline_tool = ComputeStatisticalBaselineTool(
             self.df
@@ -495,19 +339,27 @@ class SubGuardStateGraph:
             self.df
         )
 
-        rbi_tool = QueryRBIComplianceKBTool(
-            self.kb_path
-        )
-
         tools = [
             baseline_tool,
-            failure_tool,
-            rbi_tool
+            failure_tool
         ]
 
         flagged = []
 
-        mean_amount = self.df["Amount"].mean()
+        # Statistical baselines.
+        valid_amounts = self.df["Amount"].dropna()
+
+        mean_amount = (
+            valid_amounts.mean()
+            if not valid_amounts.empty
+            else 0
+        )
+
+        p95_amount = (
+            np.percentile(valid_amounts, 95)
+            if not valid_amounts.empty
+            else 0
+        )
 
         # --------------------------------------------------
         # CALCULATE RISK SCORES
@@ -516,49 +368,219 @@ class SubGuardStateGraph:
         for _, row in self.df.iterrows():
 
             risk_score = 0
+            scoring_evidence = []
 
-            # Fraud flag contributes 50 points.
-            fraud_flag = row.get(
-                "fraud_flag",
-                0
-            )
+            txid = row["TransactionID"]
+            amount = row["Amount"]
+            timestamp = row["Date"]
 
-            if str(fraud_flag).strip() in ["1", "1.0", "True", "true"]:
-                risk_score += 50
+            # ----------------------------------------------
+            # 1. FAILED TRANSACTION: +10
+            # ----------------------------------------------
 
-            # Failed transaction contributes 30 points.
-            status_columns = [
-                col
-                for col in [
-                    "Status",
-                    "status",
-                    "transaction_status"
-                ]
-                if col in self.df.columns
-            ]
-
-            if any(
+            failed_status = any(
                 str(row.get(col, "")).strip().upper() == "FAILED"
                 for col in status_columns
-            ):
+            )
 
-                risk_score += 30
+            if failed_status:
 
-            # Amount more than 3x the dataset mean contributes 20 points.
-            amount = row["Amount"]
+                risk_score += 10
+
+                scoring_evidence.append(
+                    "Transaction status is FAILED "
+                    "(risk contribution: +10 points)."
+                )
+
+            # ----------------------------------------------
+            # 2. AMOUNT ANOMALY: +20 OR +35
+            # ----------------------------------------------
+
+            amount_score = 0
+            merchant_mean = 0
+
+            if pd.notna(amount):
+
+                if merchant_col:
+
+                    merchant = row.get(merchant_col)
+
+                    if pd.notna(merchant):
+
+                        merchant_amounts = pd.to_numeric(
+                            self.df.loc[
+                                self.df[merchant_col] == merchant,
+                                "Amount"
+                            ],
+                            errors="coerce"
+                        ).dropna()
+
+                        if not merchant_amounts.empty:
+                            merchant_mean = merchant_amounts.mean()
+
+                # Extreme anomaly:
+                # More than 5x dataset mean,
+                # more than 2x the 95th percentile,
+                # OR more than 5x merchant average.
+
+                extreme_amount = False
+
+                if mean_amount > 0 and amount > 5 * mean_amount:
+                    extreme_amount = True
+
+                if p95_amount > 0 and amount > 2 * p95_amount:
+                    extreme_amount = True
+
+                if merchant_mean > 0 and amount > 5 * merchant_mean:
+                    extreme_amount = True
+
+                # Moderate anomaly:
+                # More than 3x dataset mean,
+                # above the 95th percentile,
+                # OR more than 3x merchant average.
+
+                moderate_amount = False
+
+                if mean_amount > 0 and amount > 3 * mean_amount:
+                    moderate_amount = True
+
+                if p95_amount > 0 and amount > p95_amount:
+                    moderate_amount = True
+
+                if merchant_mean > 0 and amount > 3 * merchant_mean:
+                    moderate_amount = True
+
+                if extreme_amount:
+                    amount_score = 35
+
+                    scoring_evidence.append(
+                        f"Extreme amount anomaly: ₹{float(amount):.2f} "
+                        "is significantly higher than statistical "
+                        "dataset or merchant baselines "
+                        "(risk contribution: +35 points)."
+                    )
+
+                elif moderate_amount:
+                    amount_score = 20
+
+                    scoring_evidence.append(
+                        f"Moderate amount anomaly: ₹{float(amount):.2f} "
+                        "is higher than the expected dataset or "
+                        "merchant baseline "
+                        "(risk contribution: +20 points)."
+                    )
+
+            risk_score += amount_score
+
+            # ----------------------------------------------
+            # 3. REPEATED FAILED ATTEMPTS: +15
+            # ----------------------------------------------
+
+            if sender_col and status_columns:
+
+                sender = row.get(sender_col)
+
+                if pd.notna(sender):
+
+                    sender_mask = (
+                        self.df[sender_col] == sender
+                    )
+
+                    statuses = (
+                        self.df[status_columns[0]]
+                        .fillna("")
+                        .astype(str)
+                        .str.strip()
+                        .str.upper()
+                    )
+
+                    sender_failed_count = int(
+                        (
+                            sender_mask
+                            & (statuses == "FAILED")
+                        ).sum()
+                    )
+
+                    if sender_failed_count > 1:
+
+                        risk_score += 15
+
+                        scoring_evidence.append(
+                            f"Sender has {sender_failed_count} "
+                            "FAILED attempts in the dataset "
+                            "(risk contribution: +15 points)."
+                        )
+
+            # ----------------------------------------------
+            # 4. RAPID TRANSACTION BURST: +20
+            # ----------------------------------------------
+
+            if sender_col:
+
+                sender = row.get(sender_col)
+
+                if pd.notna(sender) and pd.notna(timestamp):
+
+                    sender_dates = pd.to_datetime(
+                        self.df.loc[
+                            self.df[sender_col] == sender,
+                            "Date"
+                        ],
+                        errors="coerce"
+                    )
+
+                    window_start = (
+                        timestamp - pd.Timedelta(minutes=5)
+                    )
+
+                    window_end = (
+                        timestamp + pd.Timedelta(minutes=5)
+                    )
+
+                    burst_count = int(
+                        (
+                            (sender_dates >= window_start)
+                            & (sender_dates <= window_end)
+                        ).sum()
+                    )
+
+                    if burst_count > 3:
+
+                        risk_score += 20
+
+                        scoring_evidence.append(
+                            f"Sender made {burst_count} transactions "
+                            "within a 10-minute window "
+                            "(risk contribution: +20 points)."
+                        )
+
+            # ----------------------------------------------
+            # 5. UNUSUAL TRANSACTION TIME: +10
+            # ----------------------------------------------
 
             if (
-                pd.notna(amount)
-                and pd.notna(mean_amount)
-                and amount > 3 * mean_amount
+                pd.notna(timestamp)
+                and 0 <= timestamp.hour <= 5
             ):
 
-                risk_score += 20
+                risk_score += 10
 
+                scoring_evidence.append(
+                    f"Transaction occurred at "
+                    f"{timestamp.strftime('%H:%M')} during "
+                    "the unusual 12 AM–5 AM window "
+                    "(risk contribution: +10 points)."
+                )
+
+            # Keep transactions with at least one risk signal.
             if risk_score > 0:
 
                 flagged.append(
-                    (risk_score, row)
+                    (
+                        min(risk_score, 100),
+                        row,
+                        scoring_evidence
+                    )
                 )
 
         # Highest-risk transactions first.
@@ -567,7 +589,7 @@ class SubGuardStateGraph:
             reverse=True
         )
 
-        # Investigate the top five.
+        # Investigate top 20.
         top_cases = flagged[:20]
 
         results = []
@@ -576,52 +598,72 @@ class SubGuardStateGraph:
         # INVESTIGATE FLAGGED TRANSACTIONS
         # --------------------------------------------------
 
-        for score, tx_row in top_cases:
+        for score, tx_row, scoring_evidence in top_cases:
 
             txid = tx_row["TransactionID"]
 
             tools_invoked = []
-            evidence_bullets = []
 
-            rbi_citation = ""
+            evidence_bullets = list(scoring_evidence)
 
-            # Run all investigation tools.
+            # Run the supporting tools.
+            # Their overlapping observations are not appended
+            # because the scoring engine already provides
+            # canonical evidence for each risk signal.
+
             for tool in tools:
 
-                result = tool.run(txid)
+                tool.run(txid)
+                tools_invoked.append(tool.name)
 
-                tools_invoked.append(
-                    tool.name
+            if not evidence_bullets:
+
+                evidence_bullets.append(
+                    "Transaction was flagged by the risk "
+                    "scoring engine. No additional supporting "
+                    "evidence was available."
                 )
 
-                if result:
-                    evidence_bullets.append(
-                        result
-                    )
+            # ----------------------------------------------
+            # RISK CLASSIFICATION
+            # ----------------------------------------------
 
-                if tool.name == "query_rbi_compliance_kb":
+            if score >= 70:
 
-                    rbi_citation = result or ""
+                risk_level = "Critical"
 
-            # Determine recommended action.
-            recommended_action = (
-                "Escalate to RBI Compliance Team"
-                if score >= 70
-                else "Monitor and Review"
-            )
-
-            # Determine risk level.
-            risk_level = (
-                "Critical"
-                if score >= 80
-                else (
-                    "High"
-                    if score >= 50
-                    else "Medium"
+                recommended_action = (
+                    "Escalate to RBI Compliance Team"
                 )
-            )
 
-            # Format transaction date safely.
+            elif score >= 50:
+
+                risk_level = "High"
+
+                recommended_action = (
+                    "Prioritize Manual Investigation"
+                )
+
+            elif score >= 30:
+
+                risk_level = "Medium"
+
+                recommended_action = (
+                    "Monitor and Review"
+                )
+
+            else:
+
+                risk_level = "Low"
+
+                recommended_action = (
+                    "Routine Monitoring"
+                )
+
+            # ----------------------------------------------
+            # FORMAT DATE
+            # ----------------------------------------------
+
             transaction_date = tx_row["Date"]
 
             if pd.notna(transaction_date):
@@ -633,9 +675,7 @@ class SubGuardStateGraph:
                 )
 
                 formatted_date = (
-                    transaction_date.strftime(
-                        "%Y-%m-%d"
-                    )
+                    transaction_date.strftime("%Y-%m-%d")
                 )
 
             else:
@@ -643,7 +683,10 @@ class SubGuardStateGraph:
                 formatted_datetime = ""
                 formatted_date = ""
 
-            # Get merchant safely, even if the value is NaN.
+            # ----------------------------------------------
+            # TRANSACTION DETAILS
+            # ----------------------------------------------
+
             merchant_or_payee = get_safe_value(
                 tx_row,
                 "Merchant",
@@ -651,23 +694,24 @@ class SubGuardStateGraph:
                 default=""
             )
 
-            # Convert amount to a regular Python float.
             amount_value = (
                 float(tx_row["Amount"])
                 if pd.notna(tx_row["Amount"])
                 else 0.0
             )
 
-            # Generate customer notification.
+            # ----------------------------------------------
+            # CUSTOMER NOTIFICATION
+            # ----------------------------------------------
+
             draft_notice = (
                 f"Dear Customer, your transaction {txid} "
-                f"of amount {amount_value} on "
+                f"of amount ₹{amount_value:.2f} on "
                 f"{formatted_date} has triggered a risk alert. "
                 "Please review the transaction and contact "
                 "your bank if you do not recognize it."
             )
 
-            # Every flagged case receives a case_id.
             case_result = {
 
                 "case_id": f"CASE-{txid}",
@@ -690,26 +734,27 @@ class SubGuardStateGraph:
 
                 "tools_invoked": tools_invoked,
 
-                "rbi_citation": rbi_citation,
+                "rbi_citation": None,
 
                 "recommended_action": recommended_action,
 
                 "draft_notice": draft_notice
             }
 
-            results.append(
-                case_result
-            )
+            results.append(case_result)
 
-        # Store investigation results.
-        audit_state["flagged_anomalies"] = results
+        # --------------------------------------------------
+        # STORE INVESTIGATION RESULTS
+        # --------------------------------------------------
+
+        audit_state["investigator_findings"] = results
 
         audit_state.setdefault(
             "execution_logs",
             []
         ).append(
-            "Completed risk triage and investigation "
-            "for top flagged transactions."
+            f"Investigator Node: Completed investigation "
+            f"for {len(results)} flagged transactions."
         )
 
         return audit_state

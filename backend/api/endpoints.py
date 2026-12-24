@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
 import pandas as pd
 
 from fastapi import (
@@ -20,7 +21,8 @@ from pydantic import BaseModel
 from backend.core import get_llm_client_with_fallback
 from backend.utils import parse_csv
 from backend.models import AnalyzeResponse, CaseDecisionRequest
-from backend.graph.investigator import SubGuardStateGraph
+
+from backend.graph.workflow import SubGuardStateGraph
 
 
 logger = logging.getLogger(__name__)
@@ -30,6 +32,42 @@ router = APIRouter()
 analysis_cache = {
     "response": None,
 }
+
+
+# --------------------------------------------------
+# NUMPY CONVERSION HELPER
+# --------------------------------------------------
+
+def convert_numpy_types(obj):
+
+    if isinstance(obj, dict):
+        return {
+            str(key): convert_numpy_types(value)
+            for key, value in obj.items()
+        }
+
+    if isinstance(obj, (list, tuple)):
+        return [
+            convert_numpy_types(value)
+            for value in obj
+        ]
+
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+
+    if isinstance(obj, np.generic):
+        return obj.item()
+
+    if isinstance(obj, pd.Timestamp):
+        return obj.isoformat()
+
+    if obj is pd.NaT:
+        return None
+
+    if pd.isna(obj):
+        return None
+
+    return obj
 
 
 class CaseChatRequest(BaseModel):
@@ -82,6 +120,7 @@ Answer concisely using only the supplied information.
             status_code=500,
             detail=f"Case chat failed: {str(error)}"
         ) from error
+
 
 # --------------------------------------------------
 # ANALYZE API
@@ -159,19 +198,33 @@ async def analyze(
         audit_state = {
             "raw_transactions": df.to_dict(orient="records"),
             "detected_columns": detected_columns,
+
+            "auditor_findings": [],
+            "investigator_findings": [],
+
             "flagged_anomalies": [],
             "policy_matches": [],
-            "drafted_emails": [],
+
+            # New LLM analysis output.
+            "ai_analysis": {},
+
+            # Email functionality disabled.
+            "drafted_emails": {},
+
             "execution_logs": [],
         }
 
         # --------------------------------------------------
-        # STEP 4: RUN INVESTIGATION GRAPH
+        # STEP 4: RUN LANGGRAPH WORKFLOW
         # --------------------------------------------------
+
+        logger.info("Starting RupeeGaurd LangGraph workflow")
 
         graph = SubGuardStateGraph()
 
         audit_state = graph.run(audit_state)
+
+        logger.info("RupeeGaurd LangGraph workflow completed")
 
         # --------------------------------------------------
         # STEP 5: CALCULATE TOTAL SPEND
@@ -190,53 +243,114 @@ async def analyze(
             total_spend = 0.0
 
         # --------------------------------------------------
-        # STEP 6: CALCULATE HIGH-RISK EXPOSURE
+        # STEP 6: GET INDIVIDUAL FINDINGS
         # --------------------------------------------------
 
-        flagged_anomalies = audit_state.get(
-            "flagged_anomalies",
+        auditor_findings = audit_state.get(
+            "auditor_findings",
             [],
         )
 
-        high_risk_exposure = sum(
+        investigator_findings = audit_state.get(
+            "investigator_findings",
+            [],
+        )
+
+        flagged_anomalies = investigator_findings
+
+        # --------------------------------------------------
+        # STEP 7: CALCULATE FLAGGED TRANSACTION VALUE
+        # --------------------------------------------------
+
+        flagged_transaction_value = sum(
             float(item.get("amount") or 0)
-            for item in flagged_anomalies
+            for item in investigator_findings
         )
 
         # --------------------------------------------------
-        # STEP 7: PREPARE DRAFTED EMAILS
+        # STEP 8: GET AI ANALYSIS
         # --------------------------------------------------
 
-        drafted_emails = {
-            item.get(
-                "case_id",
-                item.get(
-                    "transaction_id",
-                    f"case_{i}",
-                ),
-            ): item.get("draft_notice", "")
-            for i, item in enumerate(flagged_anomalies)
-        }
+        ai_analysis = audit_state.get(
+            "ai_analysis",
+            {},
+        )
 
         # --------------------------------------------------
-        # STEP 8: BUILD API RESPONSE
+        # STEP 9: NORMALIZE OUTPUTS
+        # --------------------------------------------------
+
+        auditor_findings = convert_numpy_types(
+            auditor_findings
+        )
+
+        investigator_findings = convert_numpy_types(
+            investigator_findings
+        )
+
+        policy_matches = convert_numpy_types(
+            audit_state.get("policy_matches", [])
+        )
+
+        execution_logs = convert_numpy_types(
+            audit_state.get("execution_logs", [])
+        )
+
+        ai_analysis = convert_numpy_types(
+            ai_analysis
+        )
+
+        # --------------------------------------------------
+        # STEP 10: BUILD API RESPONSE
         # --------------------------------------------------
 
         response = AnalyzeResponse(
-            total_spend=total_spend,
-            potential_savings=high_risk_exposure,
-            flagged_anomalies=flagged_anomalies,
-            execution_logs=audit_state.get(
-                "execution_logs",
-                [],
-            ),
-            drafted_emails=drafted_emails,
+            total_spend=float(total_spend),
+
+            # Preserving the existing response model field
+            # for frontend compatibility.
+            potential_savings=float(flagged_transaction_value),
+
+            flagged_anomalies=investigator_findings,
+            execution_logs=execution_logs,
+            drafted_emails={},
         )
 
-        analysis_cache["response"] = response
+        response_payload = jsonable_encoder(response)
+
+        response_payload["auditor_findings"] = jsonable_encoder(
+            auditor_findings
+        )
+
+        response_payload["policy_matches"] = jsonable_encoder(
+            policy_matches
+        )
+
+        response_payload["ai_analysis"] = jsonable_encoder(
+            ai_analysis
+        )
+
+        response_payload["flagged_transaction_value"] = float(
+            flagged_transaction_value
+        )
+
+        # Final safety conversion.
+        response_payload = convert_numpy_types(
+            response_payload
+        )
+
+        analysis_cache["response"] = response_payload
+
+        logger.info(
+            "Analysis completed. Auditor findings: %d | "
+            "Investigator findings: %d | AI Analysis: %s",
+            len(auditor_findings),
+            len(investigator_findings),
+            bool(ai_analysis),
+        )
 
         return JSONResponse(
-            content=jsonable_encoder(response)
+            content=response_payload
         )
 
     except HTTPException:
