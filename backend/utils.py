@@ -358,9 +358,10 @@ def parse_csv(
 
     # Limit the number of rows processed.
     truncated = False
+    MAX_ROWS = 1000
 
-    if len(df) > 250:
-        df = df.head(250).copy()
+    if len(df) > MAX_ROWS:
+        df = df.head(MAX_ROWS).copy()
         truncated = True
 
     if execution_logs is not None and truncated:

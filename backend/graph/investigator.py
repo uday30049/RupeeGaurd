@@ -568,7 +568,7 @@ class SubGuardStateGraph:
         )
 
         # Investigate the top five.
-        top_cases = flagged[:5]
+        top_cases = flagged[:20]
 
         results = []
 
