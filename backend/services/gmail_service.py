@@ -3,7 +3,6 @@ import os
 import json
 import logging
 import asyncio
-import secrets
 import urllib.parse
 import urllib.request
 
@@ -58,7 +57,7 @@ def get_google_client_config() -> dict:
 
 def create_oauth_flow(state: str = None) -> Flow:
     """
-    Create a Google OAuth flow.
+    Create a Google OAuth flow with PKCE enabled.
     """
 
     config = get_google_client_config()
@@ -67,7 +66,8 @@ def create_oauth_flow(state: str = None) -> Flow:
     flow = Flow.from_client_config(
         config,
         scopes=GMAIL_SCOPES,
-        state=state
+        state=state,
+        autogenerate_code_verifier=True
     )
 
     flow.redirect_uri = redirect_uri
@@ -79,38 +79,31 @@ async def create_authorization_url() -> str:
     """
     Generate the Google OAuth authorization URL.
 
-    Generate a PKCE code verifier and persist it alongside
-    the OAuth state so it can be restored during the callback.
+    The Flow library generates the PKCE verifier and challenge.
+    Persist the verifier so it can be restored during callback.
     """
 
     flow = create_oauth_flow()
 
-    # Generate a cryptographically secure PKCE verifier.
-    code_verifier = secrets.token_urlsafe(64)
-
     authorization_url, state = flow.authorization_url(
         access_type="offline",
         include_granted_scopes="true",
-        prompt="consent",
-        code_verifier=code_verifier,
-        code_challenge_method="S256"
+        prompt="consent"
     )
 
     db = mongodb.db
 
     now = datetime.now(timezone.utc)
 
-    # Remove expired OAuth states.
     await db[OAUTH_STATE_COLLECTION].delete_many({
         "expires_at": {
             "$lt": now
         }
     })
 
-    # Store both state and verifier.
     await db[OAUTH_STATE_COLLECTION].insert_one({
         "_id": state,
-        "code_verifier": code_verifier,
+        "code_verifier": flow.code_verifier,
         "created_at": now,
         "expires_at": now + timedelta(minutes=10)
     })
@@ -158,13 +151,11 @@ async def complete_authorization(
             "PKCE code verifier is missing. Please reconnect Gmail."
         )
 
-    # Reconstruct the flow using the original state.
     flow = create_oauth_flow(state=state)
 
-    # Restore the verifier generated during authorization.
+    # Restore the exact verifier generated during authorization.
     flow.code_verifier = code_verifier
 
-    # Exchange authorization code for Google credentials.
     await asyncio.to_thread(
         flow.fetch_token,
         code=code
@@ -193,7 +184,6 @@ async def complete_authorization(
         upsert=True
     )
 
-    # Delete the OAuth state after successful authorization.
     await db[OAUTH_STATE_COLLECTION].delete_one({
         "_id": state
     })
@@ -394,20 +384,15 @@ async def disconnect_gmail() -> dict:
         if document else {}
     )
 
-    # Prefer the refresh token because it represents
-    # the long-lived authorization grant.
     token = (
         credentials_data.get("refresh_token")
         or credentials_data.get("token")
     )
 
-    # Remove local credentials regardless of whether
-    # Google's revocation request succeeds.
     await db[CREDENTIALS_COLLECTION].delete_one({
         "_id": GMAIL_ACCOUNT_ID
     })
 
-    # Remove any pending OAuth authorization states.
     await db[OAUTH_STATE_COLLECTION].delete_many({})
 
     token_revoked = False
