@@ -1,8 +1,10 @@
 
 import os
 import logging
+import base64
 from pathlib import Path
 from dataclasses import dataclass
+from functools import lru_cache
 
 import httpx
 from dotenv import load_dotenv
@@ -47,7 +49,88 @@ class FallbackLLMClient:
             f"v1beta/models/{self.model}:generateContent"
         )
 
+    def _convert_content_parts(self, content):
+        """
+        Convert LangChain text and image content blocks
+        into Gemini API parts.
+        """
+
+        if isinstance(content, str):
+            return [{"text": content}]
+
+        if not isinstance(content, list):
+            return [{"text": str(content)}]
+
+        parts = []
+
+        for item in content:
+
+            if not isinstance(item, dict):
+                parts.append({"text": str(item)})
+                continue
+
+            item_type = item.get("type")
+
+            if item_type == "text":
+                parts.append({
+                    "text": item.get("text", "")
+                })
+
+            elif item_type == "image_url":
+
+                image_data = item.get("image_url", {})
+                image_url = (
+                    image_data.get("url", "")
+                    if isinstance(image_data, dict)
+                    else image_data
+                )
+
+                if not image_url.startswith("data:"):
+                    raise ValueError(
+                        "Gemini fallback requires a base64 image data URL."
+                    )
+
+                try:
+                    header, encoded_data = image_url.split(",", 1)
+
+                    mime_type = (
+                        header.split(";")[0]
+                        .replace("data:", "")
+                    )
+
+                    if ";base64" not in header:
+                        raise ValueError(
+                            "Image data URL must use base64 encoding."
+                        )
+
+                    image_bytes = base64.b64decode(
+                        encoded_data,
+                        validate=True
+                    )
+
+                    parts.append({
+                        "inline_data": {
+                            "mime_type": mime_type,
+                            "data": base64.b64encode(
+                                image_bytes
+                            ).decode("utf-8")
+                        }
+                    })
+
+                except Exception as error:
+                    raise ValueError(
+                        "Unable to convert image for Gemini."
+                    ) from error
+
+            else:
+                parts.append({
+                    "text": str(item)
+                })
+
+        return parts
+
     def _convert_messages(self, messages):
+
         system_instruction = None
         contents = []
 
@@ -55,18 +138,24 @@ class FallbackLLMClient:
             messages = [HumanMessage(content=messages)]
 
         for message in messages:
-            content = getattr(message, "content", str(message))
 
-            if isinstance(content, list):
-                content = "\n".join(
-                    str(item.get("text", item))
-                    if isinstance(item, dict)
-                    else str(item)
-                    for item in content
-                )
+            content = getattr(
+                message,
+                "content",
+                str(message)
+            )
 
             if isinstance(message, SystemMessage):
-                system_instruction = str(content)
+                if isinstance(content, list):
+                    system_instruction = "\n".join(
+                        str(item.get("text", ""))
+                        if isinstance(item, dict)
+                        else str(item)
+                        for item in content
+                    )
+                else:
+                    system_instruction = str(content)
+
                 continue
 
             if isinstance(message, AIMessage):
@@ -76,7 +165,7 @@ class FallbackLLMClient:
 
             contents.append({
                 "role": role,
-                "parts": [{"text": str(content)}]
+                "parts": self._convert_content_parts(content)
             })
 
         if not contents:
@@ -98,6 +187,7 @@ class FallbackLLMClient:
         return payload
 
     def _headers(self):
+
         if not self.api_key:
             raise RuntimeError("GEMINI_API_KEY is missing.")
 
@@ -107,6 +197,7 @@ class FallbackLLMClient:
         }
 
     def _extract_response(self, data):
+
         candidates = data.get("candidates", [])
 
         if not candidates:
@@ -131,6 +222,7 @@ class FallbackLLMClient:
         return LLMResponse(content=answer)
 
     def invoke(self, messages):
+
         payload = self._convert_messages(messages)
 
         response = httpx.post(
@@ -145,6 +237,7 @@ class FallbackLLMClient:
         return self._extract_response(response.json())
 
     async def ainvoke(self, messages):
+
         payload = self._convert_messages(messages)
 
         async with httpx.AsyncClient(timeout=60) as client:
@@ -291,18 +384,18 @@ def get_azure_openai_client():
 # MAIN LLM CLIENT FACTORY
 # --------------------------------------------------
 
+@lru_cache(maxsize=1)
 def get_llm_client_with_fallback():
     """
     Initialize Azure as primary and Gemini as fallback.
 
-    Azure is attempted first for every request.
-    Gemini is used if Azure invocation fails.
+    The initialized wrapper is cached and reused
+    across subsequent requests.
     """
 
     azure_client = None
     gemini_client = None
 
-    # Initialize Azure
     try:
         azure_client = get_azure_openai_client()
 
@@ -317,7 +410,6 @@ def get_llm_client_with_fallback():
             flush=True
         )
 
-    # Initialize Gemini
     gemini_key = os.getenv("GEMINI_API_KEY")
 
     gemini_model = os.getenv(
@@ -342,10 +434,9 @@ def get_llm_client_with_fallback():
             flush=True
         )
 
-    # Validate providers
     if azure_client is None and gemini_client is None:
         raise RuntimeError(
-            "Neither Azure OpenAI nor Gemini is configured."
+            "Neither Azure nor Gemini is configured."
         )
 
     return FallbackLLMWrapper(

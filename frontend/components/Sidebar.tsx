@@ -6,9 +6,12 @@ import { usePathname } from "next/navigation";
 import {
   LayoutDashboard,
   BrainCircuit,
-  ShieldAlert,
-  Upload,
-  ShieldCheck,
+  MessageSquare,
+  PlusCircle,
+  Database,
+  ListTodo,
+  Lightbulb,
+  Cable,
 } from "lucide-react";
 
 const navigation = [
@@ -18,19 +21,34 @@ const navigation = [
     icon: LayoutDashboard,
   },
   {
-    name: "AI Audit Analysis",
-    href: "/ai-analysis",
-    icon: BrainCircuit,
+    name: "Personal Assistant",
+    href: "/assistant",
+    icon: MessageSquare,
   },
   {
-    name: "Investigations",
-    href: "/investigations",
-    icon: ShieldAlert,
+    name: "Add Information",
+    href: "/add-information",
+    icon: PlusCircle,
   },
   {
-    name: "Upload Transactions",
-    href: "/upload",
-    icon: Upload,
+    name: "My Information",
+    href: "/my-information",
+    icon: Database,
+  },
+  {
+    name: "Connected Sources",
+    href: "/connected-sources",
+    icon: Cable,
+  },
+  {
+    name: "Action Center",
+    href: "/actions",
+    icon: ListTodo,
+  },
+  {
+    name: "Personal Insights",
+    href: "/insights",
+    icon: Lightbulb,
   },
 ];
 
@@ -42,15 +60,15 @@ export default function Sidebar() {
       <div className="px-6 py-6 border-b border-slate-800">
         <div className="flex items-center gap-3">
           <div className="bg-purple-600 p-2 rounded-lg">
-            <ShieldCheck className="w-6 h-6" />
+            <BrainCircuit className="w-6 h-6" />
           </div>
 
           <div>
             <h1 className="text-xl font-bold tracking-wide">
-              RupeeGuard
+              Recall
             </h1>
             <p className="text-xs text-slate-400">
-              Financial Intelligence
+              Personal Knowledge Assistant
             </p>
           </div>
         </div>
@@ -63,7 +81,11 @@ export default function Sidebar() {
 
         {navigation.map((item) => {
           const Icon = item.icon;
-          const active = pathname === item.href;
+
+          const active =
+            item.href === "/"
+              ? pathname === "/"
+              : pathname.startsWith(item.href);
 
           return (
             <Link
@@ -84,10 +106,11 @@ export default function Sidebar() {
 
       <div className="p-4 border-t border-slate-800">
         <div className="text-xs text-slate-500">
-          RupeeGuard
+          Recall
         </div>
+
         <div className="text-sm text-slate-400 mt-1">
-          AI-powered transaction intelligence
+          Your personal knowledge and action assistant
         </div>
       </div>
     </aside>

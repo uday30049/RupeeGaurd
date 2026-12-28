@@ -1,293 +1,135 @@
-
-"use client";
-
 import Link from "next/link";
 import {
-  ShoppingCart,
-  Wallet,
-  AlertTriangle,
   BrainCircuit,
+  PlusCircle,
+  Database,
+  ListTodo,
+  Lightbulb,
+  MessageSquare,
   ArrowRight,
-  Loader2,
-  ShieldAlert,
 } from "lucide-react";
 
-import { useAnalysis } from "../context/AnalysisContext";
-import DataSourceBanner from "../components/DataSourceBanner";
-
-function formatINR(value: number): string {
-  return `₹${(value ?? 0).toLocaleString("en-IN", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-function getRiskStyle(level?: string) {
-  switch (level?.toLowerCase()) {
-    case "critical":
-      return "bg-red-100 text-red-700";
-    case "high":
-      return "bg-orange-100 text-orange-700";
-    case "medium":
-      return "bg-yellow-100 text-yellow-700";
-    default:
-      return "bg-green-100 text-green-700";
-  }
-}
+const features = [
+  {
+    title: "Personal Assistant",
+    description:
+      "Ask questions about your saved information and get answers using relevant context.",
+    href: "/assistant",
+    icon: MessageSquare,
+  },
+  {
+    title: "Add Information",
+    description:
+      "Save notes and other information for your personal knowledge base.",
+    href: "/add-information",
+    icon: PlusCircle,
+  },
+  {
+    title: "My Information",
+    description:
+      "Browse and manage information you've saved.",
+    href: "/my-information",
+    icon: Database,
+  },
+  {
+    title: "Action Center",
+    description:
+      "Review pending actions, commitments and important follow-ups.",
+    href: "/actions",
+    icon: ListTodo,
+  },
+  {
+    title: "Personal Insights",
+    description:
+      "Discover useful connections and insights across your records.",
+    href: "/insights",
+    icon: Lightbulb,
+  },
+];
 
 export default function HomePage() {
-  const { analysis, loading, error } = useAnalysis();
-
-  const recentCases = analysis?.flagged_anomalies.slice(0, 3) ?? [];
-
   return (
     <div className="max-w-7xl mx-auto space-y-8">
+      <section className="bg-white border border-slate-200 rounded-2xl p-8 lg:p-10">
+        <div className="flex items-center gap-3 mb-5">
+          <div className="p-3 bg-purple-100 rounded-xl">
+            <BrainCircuit className="w-7 h-7 text-purple-700" />
+          </div>
 
-      {/* HEADER */}
+          <span className="text-sm font-semibold text-purple-700">
+            Your personal knowledge assistant
+          </span>
+        </div>
 
-      <div className="flex justify-between items-center flex-wrap gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">
-            Dashboard
-          </h1>
+        <h1 className="text-3xl font-bold text-slate-900">
+          Welcome to Recall
+        </h1>
 
+        <p className="text-slate-600 mt-3 max-w-2xl leading-relaxed">
+          Your personal information, connected. Save important details,
+          explore relationships between records, and ask questions about
+          the information that matters to you.
+        </p>
+
+        <div className="flex flex-wrap gap-3 mt-7">
+          <Link
+            href="/assistant"
+            className="inline-flex items-center gap-2 bg-purple-600 hover:bg-purple-700 text-white px-5 py-3 rounded-lg text-sm font-medium transition"
+          >
+            Open Assistant
+            <ArrowRight className="w-4 h-4" />
+          </Link>
+
+          <Link
+            href="/add-information"
+            className="inline-flex items-center gap-2 border border-slate-300 hover:bg-slate-50 text-slate-700 px-5 py-3 rounded-lg text-sm font-medium transition"
+          >
+            <PlusCircle className="w-4 h-4" />
+            Add Information
+          </Link>
+        </div>
+      </section>
+
+      <section>
+        <div className="mb-5">
+          <h2 className="text-xl font-bold text-slate-900">
+            Your Workspace
+          </h2>
           <p className="text-sm text-slate-500 mt-1">
-            Overview of your transaction audit and financial risks.
+            Choose what you'd like to do.
           </p>
         </div>
 
-        <Link
-          href="/upload"
-          className="bg-purple-600 hover:bg-purple-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition"
-        >
-          Upload Transactions
-        </Link>
-      </div>
-      {/* DATA SOURCE BANNER */}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+          {features.map((feature) => {
+            const Icon = feature.icon;
 
-      <DataSourceBanner />
-
-      {/* ERROR */}
-
-      {error && (
-        <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg p-4">
-          {error}
-        </div>
-      )}
-
-      {/* LOADING */}
-
-      {loading && !analysis && (
-        <div className="flex items-center justify-center gap-3 py-20 text-purple-700">
-          <Loader2 className="w-6 h-6 animate-spin" />
-          <span>Analyzing transactions...</span>
-        </div>
-      )}
-
-      {/* DASHBOARD CONTENT */}
-
-      {analysis && (
-        <>
-          {/* KPI CARDS */}
-
-          <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-5">
-
-            <div className="bg-white border border-slate-200 shadow-sm rounded-xl p-5">
-              <div className="flex justify-between items-center">
-                <div className="p-3 bg-blue-50 rounded-lg">
-                  <ShoppingCart className="w-6 h-6 text-blue-600" />
-                </div>
-              </div>
-
-              <p className="text-sm text-slate-500 mt-4">
-                Total Volume Analyzed
-              </p>
-
-              <h2 className="text-2xl font-bold text-slate-900 mt-1">
-                {formatINR(analysis.total_spend)}
-              </h2>
-            </div>
-
-            <div className="bg-white border border-slate-200 shadow-sm rounded-xl p-5">
-              <div className="p-3 bg-orange-50 rounded-lg w-fit">
-                <Wallet className="w-6 h-6 text-orange-600" />
-              </div>
-
-              <p className="text-sm text-slate-500 mt-4">
-                Flagged Transaction Value
-              </p>
-
-              <h2 className="text-2xl font-bold text-slate-900 mt-1">
-                {formatINR(
-                  analysis.flagged_transaction_value ??
-                  analysis.potential_savings
-                )}
-              </h2>
-            </div>
-
-            <div className="bg-white border border-slate-200 shadow-sm rounded-xl p-5">
-              <div className="p-3 bg-red-50 rounded-lg w-fit">
-                <AlertTriangle className="w-6 h-6 text-red-600" />
-              </div>
-
-              <p className="text-sm text-slate-500 mt-4">
-                Flagged Cases
-              </p>
-
-              <h2 className="text-2xl font-bold text-slate-900 mt-1">
-                {analysis.flagged_anomalies.length}
-              </h2>
-            </div>
-
-          </section>
-
-          {/* AI SUMMARY */}
-
-          <section className="bg-white border border-slate-200 shadow-sm rounded-xl p-6">
-
-            <div className="flex items-center justify-between flex-wrap gap-3 mb-4">
-
-              <div className="flex items-center gap-3">
-                <div className="p-3 bg-purple-100 rounded-lg">
-                  <BrainCircuit className="w-6 h-6 text-purple-700" />
-                </div>
-
-                <div>
-                  <h2 className="font-bold text-lg text-slate-900">
-                    AI Audit Overview
-                  </h2>
-
-                  <p className="text-xs text-slate-500">
-                    LLM-powered financial analysis
-                  </p>
-                </div>
-              </div>
-
+            return (
               <Link
-                href="/ai-analysis"
-                className="text-purple-700 hover:text-purple-900 text-sm font-semibold flex items-center gap-1"
+                key={feature.href}
+                href={feature.href}
+                className="group bg-white border border-slate-200 rounded-xl p-6 hover:border-purple-300 hover:shadow-sm transition"
               >
-                View Full Analysis
-                <ArrowRight className="w-4 h-4" />
-              </Link>
-
-            </div>
-
-            {analysis.ai_analysis?.audit_summary ? (
-              <p className="text-slate-600 leading-relaxed">
-                {analysis.ai_analysis.audit_summary}
-              </p>
-            ) : (
-              <p className="text-slate-500 text-sm">
-                AI audit summary is not available.
-              </p>
-            )}
-
-            {analysis.ai_analysis?.error && (
-              <p className="text-sm text-orange-700 mt-3">
-                AI analysis encountered an issue. The transaction findings
-                are still available.
-              </p>
-            )}
-
-          </section>
-
-          {/* RECENT FLAGGED CASES */}
-
-          <section className="bg-white border border-slate-200 shadow-sm rounded-xl">
-
-            <div className="p-6 border-b border-slate-100 flex justify-between items-center flex-wrap gap-3">
-
-              <div className="flex items-center gap-3">
-                <ShieldAlert className="w-6 h-6 text-red-600" />
-
-                <div>
-                  <h2 className="font-bold text-lg text-slate-900">
-                    Recent Flagged Cases
-                  </h2>
-
-                  <p className="text-xs text-slate-500">
-                    Latest suspicious transactions identified
-                  </p>
-                </div>
-              </div>
-
-              <Link
-                href="/investigations"
-                className="text-purple-700 hover:text-purple-900 text-sm font-semibold flex items-center gap-1"
-              >
-                View All Cases
-                <ArrowRight className="w-4 h-4" />
-              </Link>
-
-            </div>
-
-            <div className="divide-y divide-slate-100">
-
-              {recentCases.length > 0 ? (
-                recentCases.map((item, index) => (
-
-                  <div
-                    key={item.case_id ?? index}
-                    className="p-5 flex justify-between items-center gap-4 flex-wrap"
-                  >
-
-                    <div className="min-w-0">
-                      <h3 className="font-semibold text-slate-800">
-                        {item.merchant ||
-                          item.merchant_or_payee ||
-                          "Unknown Merchant"}
-                      </h3>
-
-                      <p className="text-xs text-slate-500 mt-1">
-                        Transaction:{" "}
-                        {item.transaction_id ||
-                          item.transaction_ids?.[0] ||
-                          "N/A"}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-4">
-
-                      <span className="font-semibold text-slate-800">
-                        {formatINR(item.amount)}
-                      </span>
-
-                      <span
-                        className={`text-xs font-semibold px-3 py-1 rounded-full ${getRiskStyle(item.risk_level)}`}
-                      >
-                        {item.risk_level || "Unknown"}
-                      </span>
-
-                    </div>
-
+                <div className="flex items-center justify-between">
+                  <div className="p-3 bg-purple-50 rounded-lg">
+                    <Icon className="w-6 h-6 text-purple-700" />
                   </div>
 
-                ))
-              ) : (
-                <p className="p-6 text-sm text-slate-500">
-                  No flagged cases found.
+                  <ArrowRight className="w-5 h-5 text-slate-300 group-hover:text-purple-600 transition" />
+                </div>
+
+                <h3 className="font-semibold text-slate-900 mt-5">
+                  {feature.title}
+                </h3>
+
+                <p className="text-sm text-slate-500 mt-2 leading-relaxed">
+                  {feature.description}
                 </p>
-              )}
-
-            </div>
-
-            {analysis.flagged_anomalies.length > 3 && (
-              <div className="p-4 border-t border-slate-100 text-center">
-                <Link
-                  href="/investigations"
-                  className="text-sm font-semibold text-purple-700 hover:text-purple-900"
-                >
-                  View all {analysis.flagged_anomalies.length} cases
-                </Link>
-              </div>
-            )}
-
-          </section>
-
-        </>
-      )}
-
+              </Link>
+            );
+          })}
+        </div>
+      </section>
     </div>
   );
 }
