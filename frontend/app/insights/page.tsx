@@ -1,8 +1,8 @@
-
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { useAuth } from "../../components/AuthProvider";
 import {
   Lightbulb,
   RefreshCw,
@@ -16,10 +16,6 @@ import {
   ArrowRight,
   Clock,
 } from "lucide-react";
-
-const API_URL = (
-  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000"
-).replace(/\/+$/, "");
 
 interface Insight {
   type: string;
@@ -74,6 +70,7 @@ function formatInsightType(type: string) {
 
 export default function InsightsPage() {
   const router = useRouter();
+  const { apiFetch } = useAuth();
 
   const [data, setData] = useState<InsightsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -84,7 +81,7 @@ export default function InsightsPage() {
       setLoading(true);
       setError("");
 
-      const response = await fetch(`${API_URL}/api/insights`, {
+      const response = await apiFetch("/api/insights", {
         method: "GET",
         cache: "no-store",
       });
@@ -106,7 +103,7 @@ export default function InsightsPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [apiFetch]);
 
   useEffect(() => {
     fetchInsights();
@@ -145,7 +142,6 @@ export default function InsightsPage() {
   return (
     <div className="min-h-screen bg-slate-50 p-6 md:p-10">
       <div className="max-w-7xl mx-auto space-y-8">
-        {/* Header */}
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div>
             <div className="flex items-center gap-2 text-purple-700 mb-2">
@@ -177,7 +173,6 @@ export default function InsightsPage() {
           </button>
         </div>
 
-        {/* Loading */}
         {loading && !data && (
           <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center">
             <RefreshCw className="w-8 h-8 text-purple-600 animate-spin mx-auto mb-4" />
@@ -192,7 +187,6 @@ export default function InsightsPage() {
           </div>
         )}
 
-        {/* Error */}
         {error && (
           <div className="bg-red-50 border border-red-200 rounded-xl p-5 flex items-start gap-3">
             <AlertCircle className="w-5 h-5 text-red-600 mt-0.5" />
@@ -216,10 +210,8 @@ export default function InsightsPage() {
           </div>
         )}
 
-        {/* Dashboard */}
         {data && !error && (
           <>
-            {/* Summary cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
               <SummaryCard
                 icon={<Sparkles className="w-5 h-5" />}
@@ -250,7 +242,6 @@ export default function InsightsPage() {
               />
             </div>
 
-            {/* Analysis information */}
             <div className="bg-white border border-slate-200 rounded-2xl p-6">
               <div className="flex items-center gap-2 mb-5">
                 <BrainCircuit className="w-5 h-5 text-purple-600" />
@@ -293,7 +284,6 @@ export default function InsightsPage() {
               </div>
             </div>
 
-            {/* Insights list */}
             <div>
               <div className="flex items-center justify-between mb-5">
                 <div>
@@ -449,7 +439,6 @@ function InsightCard({
         {insight.description}
       </p>
 
-      {/* Recommendation */}
       <div className="mt-5 bg-purple-50 border border-purple-100 rounded-xl p-4">
         <div className="flex items-center gap-2 text-purple-800 font-semibold text-sm">
           <Lightbulb className="w-4 h-4" />
@@ -461,7 +450,6 @@ function InsightCard({
         </p>
       </div>
 
-      {/* Related records and actions */}
       <div className="flex flex-wrap items-center gap-4 mt-5 pt-4 border-t border-slate-100 text-xs text-slate-500">
         <span className="flex items-center gap-1.5">
           <FileText className="w-4 h-4" />
@@ -479,7 +467,6 @@ function InsightCard({
         </span>
       </div>
 
-      {/* Navigation buttons */}
       <div className="flex flex-wrap gap-5 mt-4">
         {insight.record_ids.length > 0 && (
           <button

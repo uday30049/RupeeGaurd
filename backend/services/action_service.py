@@ -54,7 +54,26 @@ def serialize_action(action: dict) -> dict:
     return action
 
 
+async def get_action_parent(user_id: str, source_record_id):
+    """
+    Fetch the parent record only if it belongs to this user
+    and has not been rejected.
+    """
+
+    if isinstance(source_record_id, str):
+        if not ObjectId.is_valid(source_record_id):
+            return None
+        source_record_id = ObjectId(source_record_id)
+
+    return await mongodb.db["records"].find_one({
+        "_id": source_record_id,
+        "user_id": user_id,
+        "verification_status": {"$ne": "rejected"},
+    })
+
+
 async def create_action(
+    user_id: str,
     title: str,
     source_record_id: str,
     description: Optional[str] = None,
@@ -79,10 +98,25 @@ async def create_action(
     if confidence is not None and not 0 <= confidence <= 1:
         raise ValueError("Confidence must be between 0 and 1.")
 
+    if mongodb.db is None:
+        raise RuntimeError("MongoDB is not connected.")
+
+    record = await get_action_parent(
+        user_id,
+        ObjectId(source_record_id),
+    )
+
+    if record is None:
+        raise ValueError(
+            "Parent record not found, does not belong to this user, "
+            "or has been rejected."
+        )
+
     collection = get_actions_collection()
     now = datetime.now(timezone.utc)
 
     action = {
+        "user_id": user_id,
         "title": title.strip(),
         "description": description.strip() if description else None,
         "action_type": action_type,
@@ -98,28 +132,57 @@ async def create_action(
 
     result = await collection.insert_one(action)
 
-    saved_action = await collection.find_one(
-        {"_id": result.inserted_id}
-    )
+    saved_action = await collection.find_one({
+        "_id": result.inserted_id,
+        "user_id": user_id,
+    })
 
-    logger.info("Created action: %s", result.inserted_id)
+    logger.info(
+        "Created action %s for user %s",
+        result.inserted_id,
+        user_id,
+    )
 
     return serialize_action(saved_action)
 
 
 async def get_actions(
+    user_id: str,
     status: Optional[str] = None,
     limit: int = 100,
 ) -> list:
 
     collection = get_actions_collection()
 
-    query = {}
-
     if status:
         if status not in VALID_STATUSES:
             raise ValueError("Invalid action status.")
 
+    # Only include records owned by this user that are not rejected.
+    allowed_records = await mongodb.db["records"].find(
+        {
+            "user_id": user_id,
+            "verification_status": {"$ne": "rejected"},
+        },
+        {"_id": 1},
+    ).to_list(length=None)
+
+    allowed_record_ids = [
+        record["_id"]
+        for record in allowed_records
+    ]
+
+    if not allowed_record_ids:
+        return []
+
+    query = {
+        "user_id": user_id,
+        "source_record_id": {
+            "$in": allowed_record_ids
+        },
+    }
+
+    if status:
         query["status"] = status
 
     cursor = (
@@ -137,26 +200,49 @@ async def get_actions(
     ]
 
 
-async def get_action(action_id: str) -> Optional[dict]:
+async def get_action(
+    action_id: str,
+    user_id: str,
+) -> Optional[dict]:
 
     if not ObjectId.is_valid(action_id):
         return None
 
     collection = get_actions_collection()
 
-    action = await collection.find_one(
-        {"_id": ObjectId(action_id)}
+    action = await collection.find_one({
+        "_id": ObjectId(action_id),
+        "user_id": user_id,
+    })
+
+    if not action:
+        return None
+
+    # Do not expose actions belonging to rejected or missing records.
+    parent = await get_action_parent(
+        user_id,
+        action.get("source_record_id"),
     )
 
-    return serialize_action(action) if action else None
+    if not parent:
+        return None
+
+    return serialize_action(action)
 
 
 async def _update_action_status(
     action_id: str,
+    user_id: str,
     new_status: str,
 ) -> Optional[dict]:
 
     if not ObjectId.is_valid(action_id):
+        return None
+
+    # Verify ownership and parent record status before updating.
+    existing_action = await get_action(action_id, user_id)
+
+    if not existing_action:
         return None
 
     collection = get_actions_collection()
@@ -175,6 +261,7 @@ async def _update_action_status(
     result = await collection.update_one(
         {
             "_id": ObjectId(action_id),
+            "user_id": user_id,
             "status": {"$in": ["suggested", "pending"]},
         },
         {"$set": update_fields},
@@ -183,25 +270,45 @@ async def _update_action_status(
     if result.modified_count == 0:
         return None
 
-    return await get_action(action_id)
+    # Recheck visibility after the update.
+    return await get_action(action_id, user_id)
 
 
-async def confirm_action(action_id: str) -> Optional[dict]:
+async def confirm_action(
+    action_id: str,
+    user_id: str,
+) -> Optional[dict]:
+
     return await _update_action_status(
         action_id,
+        user_id,
         "pending",
     )
 
 
-async def dismiss_action(action_id: str) -> Optional[dict]:
+async def dismiss_action(
+    action_id: str,
+    user_id: str,
+) -> Optional[dict]:
+
     return await _update_action_status(
         action_id,
+        user_id,
         "dismissed",
     )
 
 
-async def complete_action(action_id: str) -> Optional[dict]:
+async def complete_action(
+    action_id: str,
+    user_id: str,
+) -> Optional[dict]:
+
     if not ObjectId.is_valid(action_id):
+        return None
+
+    existing_action = await get_action(action_id, user_id)
+
+    if not existing_action:
         return None
 
     collection = get_actions_collection()
@@ -210,6 +317,7 @@ async def complete_action(action_id: str) -> Optional[dict]:
     result = await collection.update_one(
         {
             "_id": ObjectId(action_id),
+            "user_id": user_id,
             "status": "pending",
         },
         {
@@ -224,4 +332,4 @@ async def complete_action(action_id: str) -> Optional[dict]:
     if result.modified_count == 0:
         return None
 
-    return await get_action(action_id)
+    return await get_action(action_id, user_id)

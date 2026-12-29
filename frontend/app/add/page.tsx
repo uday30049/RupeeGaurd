@@ -1,7 +1,7 @@
-
 "use client";
 
 import { useState } from "react";
+import { useAuth } from "../../components/AuthProvider";
 import {
   Sparkles,
   Plus,
@@ -11,10 +11,6 @@ import {
   FileText,
   RotateCcw,
 } from "lucide-react";
-
-const API_URL = (
-  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000"
-).replace(/\/+$/, "");
 
 interface Extraction {
   type: string;
@@ -34,6 +30,8 @@ interface SaveResult {
 }
 
 export default function AddInformationPage() {
+  const { apiFetch } = useAuth();
+
   const [content, setContent] = useState("");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<SaveResult | null>(null);
@@ -62,7 +60,7 @@ export default function AddInformationPage() {
     setResult(null);
 
     try {
-      const response = await fetch(`${API_URL}/api/sources`, {
+      const response = await apiFetch("/api/sources", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -105,9 +103,6 @@ export default function AddInformationPage() {
 
   return (
     <div className="max-w-4xl mx-auto">
-
-      {/* HEADER */}
-
       <div className="mb-8">
         <div className="flex items-center gap-3 mb-3">
           <div className="w-11 h-11 rounded-xl bg-purple-100 flex items-center justify-center">
@@ -126,10 +121,7 @@ export default function AddInformationPage() {
         </div>
       </div>
 
-      {/* INPUT CARD */}
-
       <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-6 sm:p-8">
-
         <div className="flex items-center gap-2 mb-4">
           <FileText className="w-5 h-5 text-purple-600" />
 
@@ -139,7 +131,6 @@ export default function AddInformationPage() {
         </div>
 
         <form onSubmit={saveInformation}>
-
           <textarea
             value={content}
             onChange={(event) => {
@@ -161,7 +152,6 @@ I am planning to buy an iPhone next month.`}
           />
 
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 mt-4">
-
             <p className="text-xs text-slate-400">
               No categories or forms. Just write naturally.
             </p>
@@ -183,12 +173,9 @@ I am planning to buy an iPhone next month.`}
                 </>
               )}
             </button>
-
           </div>
         </form>
       </div>
-
-      {/* ERROR */}
 
       {error && (
         <div className="mt-6 p-4 rounded-xl border border-red-200 bg-red-50 flex items-start gap-3">
@@ -206,11 +193,8 @@ I am planning to buy an iPhone next month.`}
         </div>
       )}
 
-      {/* SUCCESS */}
-
       {result && (
         <div className="mt-6 bg-white border border-slate-200 rounded-2xl shadow-sm p-6">
-
           <div className="flex items-center gap-3 mb-5">
             {result.status === "success" ? (
               <CheckCircle2 className="w-6 h-6 text-green-600" />
@@ -233,7 +217,6 @@ I am planning to buy an iPhone next month.`}
 
           {result.extraction && (
             <div className="bg-slate-50 rounded-xl p-5 space-y-4">
-
               <div>
                 <p className="text-xs uppercase tracking-wide text-slate-400 mb-1">
                   Identified information
@@ -245,7 +228,6 @@ I am planning to buy an iPhone next month.`}
               </div>
 
               <div className="grid grid-cols-2 gap-4">
-
                 <div>
                   <p className="text-xs text-slate-400 mb-1">
                     Category
@@ -265,7 +247,6 @@ I am planning to buy an iPhone next month.`}
                     {result.extraction.status}
                   </p>
                 </div>
-
               </div>
 
               {Object.keys(result.extraction.attributes).length > 0 && (
@@ -313,12 +294,10 @@ I am planning to buy an iPhone next month.`}
                   {result.extraction.uncertain_fields.join(", ")}
                 </div>
               )}
-
             </div>
           )}
 
           <div className="flex flex-wrap gap-3 mt-5">
-
             <button
               onClick={resetForm}
               className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-sm transition"
@@ -336,13 +315,9 @@ I am planning to buy an iPhone next month.`}
               <RotateCcw className="w-4 h-4" />
               Ask Assistant
             </button>
-
           </div>
-
         </div>
       )}
-
-      {/* EXPLANATION */}
 
       {!result && (
         <div className="mt-6 flex items-start gap-3 p-4 rounded-xl bg-purple-50 border border-purple-100">
@@ -355,7 +330,6 @@ I am planning to buy an iPhone next month.`}
           </p>
         </div>
       )}
-
     </div>
   );
 }

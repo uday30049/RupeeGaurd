@@ -1,7 +1,7 @@
-
 "use client";
 
 import { useRef, useState } from "react";
+import { useAuth } from "../../components/AuthProvider";
 import {
   Bot,
   User,
@@ -13,10 +13,6 @@ import {
   AlertCircle,
   FileText,
 } from "lucide-react";
-
-const API_URL = (
-  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000"
-).replace(/\/+$/, "");
 
 interface Source {
   record_id: string;
@@ -39,6 +35,8 @@ const suggestedQuestions = [
 ];
 
 export default function AssistantPage() {
+  const { apiFetch } = useAuth();
+
   const [messages, setMessages] = useState<Message[]>([]);
   const [question, setQuestion] = useState("");
   const [loading, setLoading] = useState(false);
@@ -63,7 +61,7 @@ export default function AssistantPage() {
     setLoading(true);
 
     try {
-      const response = await fetch(`${API_URL}/api/ask`, {
+      const response = await apiFetch("/api/ask", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -145,11 +143,7 @@ export default function AssistantPage() {
 
   return (
     <div className="max-w-5xl mx-auto min-h-[calc(100vh-4rem)] flex flex-col">
-
-      {/* HEADER */}
-
       <div className="flex items-center justify-between mb-8">
-
         <div>
           <div className="flex items-center gap-3 mb-2">
             <div className="w-11 h-11 rounded-xl bg-indigo-100 flex items-center justify-center">
@@ -177,20 +171,12 @@ export default function AssistantPage() {
             Clear conversation
           </button>
         )}
-
       </div>
 
-      {/* CHAT AREA */}
-
       <div className="flex-1 bg-white border border-slate-200 rounded-2xl shadow-sm flex flex-col overflow-hidden">
-
         <div className="flex-1 p-5 sm:p-8 space-y-6">
-
-          {/* EMPTY STATE */}
-
           {messages.length === 0 && (
             <div className="min-h-[430px] flex flex-col items-center justify-center text-center">
-
               <div className="w-16 h-16 rounded-2xl bg-indigo-50 flex items-center justify-center mb-5">
                 <Bot className="w-9 h-9 text-indigo-600" />
               </div>
@@ -206,7 +192,6 @@ export default function AssistantPage() {
               </p>
 
               <div className="w-full max-w-xl grid sm:grid-cols-2 gap-3">
-
                 {suggestedQuestions.map((suggestion) => (
                   <button
                     key={suggestion}
@@ -215,16 +200,12 @@ export default function AssistantPage() {
                     className="text-left p-4 rounded-xl border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/50 transition text-sm text-slate-700 disabled:opacity-50"
                   >
                     <MessageSquare className="w-4 h-4 text-indigo-500 mb-2" />
-
                     {suggestion}
                   </button>
                 ))}
-
               </div>
             </div>
           )}
-
-          {/* MESSAGES */}
 
           {messages.map((message) => (
             <div
@@ -235,7 +216,6 @@ export default function AssistantPage() {
                   : "justify-start"
               }`}
             >
-
               {message.role === "assistant" && (
                 <div className="w-9 h-9 shrink-0 rounded-xl bg-indigo-100 flex items-center justify-center">
                   <Bot className="w-5 h-5 text-indigo-600" />
@@ -243,9 +223,6 @@ export default function AssistantPage() {
               )}
 
               <div className="max-w-[85%] min-w-0">
-
-                {/* MESSAGE CONTENT */}
-
                 <div
                   className={`rounded-2xl px-4 py-3 text-sm leading-7 whitespace-pre-wrap ${
                     message.role === "user"
@@ -256,14 +233,10 @@ export default function AssistantPage() {
                   {message.content}
                 </div>
 
-                {/* SOURCES */}
-
                 {message.role === "assistant" &&
                   message.sources &&
                   message.sources.length > 0 && (
-
                     <div className="mt-3 p-4 rounded-xl border border-slate-200 bg-white">
-
                       <div className="flex items-center gap-2 mb-3">
                         <Database className="w-4 h-4 text-indigo-500" />
 
@@ -277,13 +250,11 @@ export default function AssistantPage() {
                       </div>
 
                       <div className="space-y-3">
-
                         {message.sources.map((source, index) => (
                           <div
                             key={source.record_id}
                             className="flex items-start gap-3 p-3 rounded-lg bg-slate-50 border border-slate-100"
                           >
-
                             <div className="w-7 h-7 shrink-0 rounded-lg bg-indigo-100 flex items-center justify-center">
                               <span className="text-xs font-semibold text-indigo-700">
                                 {index + 1}
@@ -291,7 +262,6 @@ export default function AssistantPage() {
                             </div>
 
                             <div className="flex-1 min-w-0">
-
                               <div className="flex items-start gap-2">
                                 <FileText className="w-4 h-4 shrink-0 text-slate-400 mt-0.5" />
 
@@ -311,22 +281,17 @@ export default function AssistantPage() {
                                   )}
                                 </span>
                               </div>
-
                             </div>
-
                           </div>
                         ))}
-
                       </div>
 
                       <p className="text-xs text-slate-400 mt-3">
                         These are the saved records retrieved
                         to help answer your question.
                       </p>
-
                     </div>
                   )}
-
               </div>
 
               {message.role === "user" && (
@@ -334,15 +299,11 @@ export default function AssistantPage() {
                   <User className="w-5 h-5 text-slate-600" />
                 </div>
               )}
-
             </div>
           ))}
 
-          {/* LOADING */}
-
           {loading && (
             <div className="flex items-center gap-3">
-
               <div className="w-9 h-9 rounded-xl bg-indigo-100 flex items-center justify-center">
                 <Bot className="w-5 h-5 text-indigo-600" />
               </div>
@@ -354,11 +315,8 @@ export default function AssistantPage() {
                   Thinking...
                 </span>
               </div>
-
             </div>
           )}
-
-          {/* ERROR */}
 
           {error && (
             <div className="flex items-center gap-2 text-sm text-red-600 bg-red-50 border border-red-100 rounded-xl p-3">
@@ -366,15 +324,10 @@ export default function AssistantPage() {
               {error}
             </div>
           )}
-
         </div>
 
-        {/* MESSAGE INPUT */}
-
         <div className="border-t border-slate-200 p-4 sm:p-5">
-
           <form onSubmit={handleSubmit} className="flex gap-3 items-end">
-
             <textarea
               ref={inputRef}
               value={question}
@@ -405,18 +358,14 @@ export default function AssistantPage() {
                 <Send className="w-5 h-5" />
               )}
             </button>
-
           </form>
 
           <p className="text-xs text-slate-400 text-center mt-3">
             Answers are generated using information retrieved
             from your saved records.
           </p>
-
         </div>
-
       </div>
-
     </div>
   );
 }

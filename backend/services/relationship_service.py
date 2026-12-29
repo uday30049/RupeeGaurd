@@ -3,6 +3,7 @@ import json
 import logging
 import re
 from datetime import datetime, timezone
+
 from bson import ObjectId
 
 from backend.core import get_llm_client_with_fallback
@@ -86,7 +87,6 @@ def parse_json_response(content):
 
     text = str(content).strip()
 
-    # Handle JSON wrapped in Markdown code fences.
     text = re.sub(
         r"^```(?:json)?\s*",
         "",
@@ -111,10 +111,13 @@ def parse_json_response(content):
         return json.loads(text[start:end + 1])
 
 
-async def create_relationships_for_record(record_id: str):
+async def create_relationships_for_record(
+    record_id: str,
+    user_id: str,
+):
     """
     Find meaningful relationships between a newly saved
-    record and existing personal knowledge records.
+    record and existing records belonging to the same user.
 
     AI-generated relationships are stored as suggestions.
     Original records are never modified.
@@ -132,8 +135,13 @@ async def create_relationships_for_record(record_id: str):
     records_collection = mongodb.db["records"]
     relationships_collection = mongodb.db["relationships"]
 
+    # --------------------------------------------------
+    # STEP 1: FETCH USER-OWNED CURRENT RECORD
+    # --------------------------------------------------
+
     current_record = await records_collection.find_one({
-        "_id": current_id
+        "_id": current_id,
+        "user_id": user_id,
     })
 
     if current_record is None:
@@ -147,10 +155,11 @@ async def create_relationships_for_record(record_id: str):
         }
 
     # --------------------------------------------------
-    # STEP 1: FIND EXISTING CANDIDATE RECORDS
+    # STEP 2: FIND USER-OWNED CANDIDATE RECORDS
     # --------------------------------------------------
 
     cursor = records_collection.find({
+        "user_id": user_id,
         "_id": {"$ne": current_id},
         "verification_status": {"$ne": "rejected"},
     }).sort(
@@ -168,7 +177,7 @@ async def create_relationships_for_record(record_id: str):
         }
 
     # --------------------------------------------------
-    # STEP 2: PREPARE LIMITED RECORD CONTEXT
+    # STEP 3: PREPARE LIMITED RECORD CONTEXT
     # --------------------------------------------------
 
     current_context = {
@@ -195,7 +204,7 @@ async def create_relationships_for_record(record_id: str):
         })
 
     # --------------------------------------------------
-    # STEP 3: ASK AI TO IDENTIFY MEANINGFUL CONNECTIONS
+    # STEP 4: ASK AI TO IDENTIFY MEANINGFUL CONNECTIONS
     # --------------------------------------------------
 
     prompt = f"""
@@ -272,7 +281,7 @@ Return ONLY valid JSON in this format:
         )
 
     # --------------------------------------------------
-    # STEP 4: VALIDATE AND SAVE RELATIONSHIPS
+    # STEP 5: VALIDATE AND SAVE RELATIONSHIPS
     # --------------------------------------------------
 
     candidate_ids = {
@@ -283,6 +292,9 @@ Return ONLY valid JSON in this format:
     created_count = 0
 
     for relationship in proposed_relationships[:8]:
+
+        if not isinstance(relationship, dict):
+            continue
 
         candidate_id = relationship.get("candidate_id")
 
@@ -304,7 +316,6 @@ Return ONLY valid JSON in this format:
         except (TypeError, ValueError):
             continue
 
-        # Ignore weak or unsupported connections.
         if confidence < 0.75 or confidence > 1:
             continue
 
@@ -328,9 +339,21 @@ Return ONLY valid JSON in this format:
 
         candidate_object_id = ObjectId(candidate_id)
 
+        # Reconfirm the candidate still belongs to this user
+        # and has not been rejected.
+        candidate_record = await records_collection.find_one({
+            "_id": candidate_object_id,
+            "user_id": user_id,
+            "verification_status": {"$ne": "rejected"},
+        })
+
+        if not candidate_record:
+            continue
+
         # Avoid storing the same relationship twice,
         # regardless of which record is processed first.
         existing_relationship = await relationships_collection.find_one({
+            "user_id": user_id,
             "$or": [
                 {
                     "record_a_id": current_id,
@@ -347,6 +370,7 @@ Return ONLY valid JSON in this format:
             continue
 
         relationship_document = {
+            "user_id": user_id,
             "record_a_id": current_id,
             "record_b_id": candidate_object_id,
             "relationship_type": relationship_type,
@@ -364,9 +388,10 @@ Return ONLY valid JSON in this format:
         created_count += 1
 
     logger.info(
-        "Created %d suggested relationships for record %s",
+        "Created %d suggested relationships for record %s (user %s)",
         created_count,
-        record_id
+        record_id,
+        user_id
     )
 
     return {

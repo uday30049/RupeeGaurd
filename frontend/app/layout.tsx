@@ -1,11 +1,12 @@
 
 import "./globals.css";
 import AppShell from "../components/AppShell";
+import { AuthProvider } from "../components/AuthProvider";
 
 export const metadata = {
-  title: "RupeeGuard",
+  title: "Recall",
   description:
-    "AI-powered UPI fraud detection, transaction investigation, and dispute resolution.",
+    "Your personal AI-powered memory and information assistant.",
 };
 
 export default function RootLayout({
@@ -16,7 +17,9 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body>
-        <AppShell>{children}</AppShell>
+        <AuthProvider>
+          <AppShell>{children}</AppShell>
+        </AuthProvider>
       </body>
     </html>
   );

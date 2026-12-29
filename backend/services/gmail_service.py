@@ -27,7 +27,14 @@ GMAIL_SCOPES = [
 CREDENTIALS_COLLECTION = "gmail_credentials"
 OAUTH_STATE_COLLECTION = "gmail_oauth_states"
 
-GMAIL_ACCOUNT_ID = "primary"
+
+def validate_user_id(user_id: str) -> str:
+    """Validate and return the authenticated Recall user ID."""
+
+    if not user_id or not str(user_id).strip():
+        raise ValueError("User ID is required.")
+
+    return str(user_id).strip()
 
 
 def get_google_client_config() -> dict:
@@ -75,13 +82,15 @@ def create_oauth_flow(state: str = None) -> Flow:
     return flow
 
 
-async def create_authorization_url() -> str:
+async def create_authorization_url(user_id: str) -> str:
     """
     Generate the Google OAuth authorization URL.
 
-    The Flow library generates the PKCE verifier and challenge.
-    Persist the verifier so it can be restored during callback.
+    Associate the OAuth state and PKCE verifier with the
+    authenticated Recall user who initiated the connection.
     """
+
+    user_id = validate_user_id(user_id)
 
     flow = create_oauth_flow()
 
@@ -103,27 +112,34 @@ async def create_authorization_url() -> str:
 
     await db[OAUTH_STATE_COLLECTION].insert_one({
         "_id": state,
+        "user_id": user_id,
         "code_verifier": flow.code_verifier,
         "created_at": now,
         "expires_at": now + timedelta(minutes=10)
     })
 
-    logger.info("Gmail OAuth authorization URL generated.")
+    logger.info(
+        "Gmail OAuth authorization URL generated for user %s.",
+        user_id
+    )
 
     return authorization_url
 
 
 async def complete_authorization(
     code: str,
-    state: str
+    state: str,
+    user_id: str
 ) -> dict:
     """
     Exchange the OAuth authorization code for credentials
-    and store them in MongoDB.
+    and store them under the authenticated Recall user.
 
-    Restore the original PKCE verifier before exchanging
-    the authorization code.
+    Verify that the OAuth state belongs to the same user
+    who is completing the authorization.
     """
+
+    user_id = validate_user_id(user_id)
 
     if not code or not state:
         raise ValueError(
@@ -134,6 +150,7 @@ async def complete_authorization(
 
     state_document = await db[OAUTH_STATE_COLLECTION].find_one({
         "_id": state,
+        "user_id": user_id,
         "expires_at": {
             "$gt": datetime.now(timezone.utc)
         }
@@ -141,7 +158,8 @@ async def complete_authorization(
 
     if not state_document:
         raise ValueError(
-            "Invalid or expired OAuth state. Please reconnect Gmail."
+            "Invalid, expired, or unauthorized OAuth state. "
+            "Please reconnect Gmail."
         )
 
     code_verifier = state_document.get("code_verifier")
@@ -173,9 +191,12 @@ async def complete_authorization(
     now = datetime.now(timezone.utc)
 
     await db[CREDENTIALS_COLLECTION].update_one(
-        {"_id": GMAIL_ACCOUNT_ID},
+        {
+            "user_id": user_id
+        },
         {
             "$set": {
+                "user_id": user_id,
                 "credentials": credentials_json,
                 "connected_at": now,
                 "updated_at": now
@@ -185,10 +206,14 @@ async def complete_authorization(
     )
 
     await db[OAUTH_STATE_COLLECTION].delete_one({
-        "_id": state
+        "_id": state,
+        "user_id": user_id
     })
 
-    logger.info("Gmail account connected successfully.")
+    logger.info(
+        "Gmail account connected successfully for user %s.",
+        user_id
+    )
 
     return {
         "connected": True,
@@ -196,17 +221,19 @@ async def complete_authorization(
     }
 
 
-async def get_credentials():
+async def get_credentials(user_id: str):
     """
-    Retrieve Gmail credentials from MongoDB.
+    Retrieve the authenticated user's Gmail credentials.
 
     Refresh expired access tokens when possible.
     """
 
+    user_id = validate_user_id(user_id)
+
     db = mongodb.db
 
     document = await db[CREDENTIALS_COLLECTION].find_one({
-        "_id": GMAIL_ACCOUNT_ID
+        "user_id": user_id
     })
 
     if not document or not document.get("credentials"):
@@ -225,7 +252,9 @@ async def get_credentials():
         )
 
         await db[CREDENTIALS_COLLECTION].update_one(
-            {"_id": GMAIL_ACCOUNT_ID},
+            {
+                "user_id": user_id
+            },
             {
                 "$set": {
                     "credentials": json.loads(
@@ -242,12 +271,14 @@ async def get_credentials():
     return credentials
 
 
-async def get_gmail_service():
+async def get_gmail_service(user_id: str):
     """
-    Build an authenticated Gmail API service.
+    Build an authenticated Gmail API service for a Recall user.
     """
 
-    credentials = await get_credentials()
+    user_id = validate_user_id(user_id)
+
+    credentials = await get_credentials(user_id)
 
     if not credentials:
         return None
@@ -261,28 +292,33 @@ async def get_gmail_service():
     )
 
 
-async def is_gmail_connected() -> bool:
+async def is_gmail_connected(user_id: str) -> bool:
     """
-    Check whether a valid Gmail connection exists.
+    Check whether the user's Gmail connection is valid.
     """
 
-    credentials = await get_credentials()
+    user_id = validate_user_id(user_id)
+
+    credentials = await get_credentials(user_id)
 
     return credentials is not None
 
 
 async def list_recent_messages(
+    user_id: str,
     max_results: int = 20
 ) -> list:
     """
-    Fetch recent Gmail message IDs.
+    Fetch recent Gmail message IDs for a specific Recall user.
 
     The maximum number of messages is capped at 20.
     """
 
+    user_id = validate_user_id(user_id)
+
     max_results = max(1, min(max_results, 20))
 
-    service = await get_gmail_service()
+    service = await get_gmail_service(user_id)
 
     if not service:
         raise ValueError(
@@ -299,15 +335,20 @@ async def list_recent_messages(
     return response.get("messages", [])
 
 
-async def get_message(message_id: str) -> dict:
+async def get_message(
+    message_id: str,
+    user_id: str
+) -> dict:
     """
-    Retrieve a complete Gmail message.
+    Retrieve a complete Gmail message belonging to a Recall user.
     """
+
+    user_id = validate_user_id(user_id)
 
     if not message_id:
         raise ValueError("Message ID cannot be empty.")
 
-    service = await get_gmail_service()
+    service = await get_gmail_service(user_id)
 
     if not service:
         raise ValueError(
@@ -362,13 +403,17 @@ def revoke_google_token(token: str) -> bool:
         return False
 
 
-async def disconnect_gmail() -> dict:
+async def disconnect_gmail(user_id: str) -> dict:
     """
-    Disconnect Gmail by revoking Google's OAuth token
-    and deleting locally stored credentials.
+    Disconnect only the authenticated user's Gmail account.
+
+    Revoke Google's OAuth token and delete that user's
+    locally stored credentials and pending OAuth states.
 
     Previously imported Recall data is preserved.
     """
+
+    user_id = validate_user_id(user_id)
 
     db = mongodb.db
 
@@ -376,7 +421,7 @@ async def disconnect_gmail() -> dict:
         raise RuntimeError("Database is not connected.")
 
     document = await db[CREDENTIALS_COLLECTION].find_one({
-        "_id": GMAIL_ACCOUNT_ID
+        "user_id": user_id
     })
 
     credentials_data = (
@@ -390,10 +435,12 @@ async def disconnect_gmail() -> dict:
     )
 
     await db[CREDENTIALS_COLLECTION].delete_one({
-        "_id": GMAIL_ACCOUNT_ID
+        "user_id": user_id
     })
 
-    await db[OAUTH_STATE_COLLECTION].delete_many({})
+    await db[OAUTH_STATE_COLLECTION].delete_many({
+        "user_id": user_id
+    })
 
     token_revoked = False
 
@@ -404,7 +451,8 @@ async def disconnect_gmail() -> dict:
         )
 
     logger.info(
-        "Gmail disconnected locally. Google token revoked: %s",
+        "Gmail disconnected for user %s. Google token revoked: %s",
+        user_id,
         token_revoked
     )
 

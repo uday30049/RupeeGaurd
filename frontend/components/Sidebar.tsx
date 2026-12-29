@@ -2,116 +2,103 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutDashboard,
-  BrainCircuit,
-  MessageSquare,
+  Bot,
   PlusCircle,
   Database,
+  Link2,
   ListTodo,
   Lightbulb,
-  Cable,
+  LogOut,
 } from "lucide-react";
+import { useAuth } from "./AuthProvider";
 
 const navigation = [
-  {
-    name: "Dashboard",
-    href: "/",
-    icon: LayoutDashboard,
-  },
-  {
-    name: "Personal Assistant",
-    href: "/assistant",
-    icon: MessageSquare,
-  },
-  {
-    name: "Add Information",
-    href: "/add-information",
-    icon: PlusCircle,
-  },
-  {
-    name: "My Information",
-    href: "/my-information",
-    icon: Database,
-  },
-  {
-    name: "Connected Sources",
-    href: "/connected-sources",
-    icon: Cable,
-  },
-  {
-    name: "Action Center",
-    href: "/actions",
-    icon: ListTodo,
-  },
-  {
-    name: "Personal Insights",
-    href: "/insights",
-    icon: Lightbulb,
-  },
+  { name: "Dashboard", href: "/", icon: LayoutDashboard },
+  { name: "Personal Assistant", href: "/assistant", icon: Bot },
+  { name: "Add Information", href: "/add-information", icon: PlusCircle },
+  { name: "My Information", href: "/my-information", icon: Database },
+  { name: "Connected Sources", href: "/connected-sources", icon: Link2 },
+  { name: "Action Center", href: "/actions", icon: ListTodo },
+  { name: "Personal Insights", href: "/insights", icon: Lightbulb },
 ];
 
 export default function Sidebar() {
   const pathname = usePathname();
+  const router = useRouter();
+  const { user, logout } = useAuth();
+
+  async function handleLogout() {
+    await logout();
+    router.replace("/login");
+  }
+
+  const displayName = user?.name || user?.email || "User";
+  const initials = displayName
+    .split(/[\s@._-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0].toUpperCase())
+    .join("");
 
   return (
-    <aside className="w-64 min-h-screen bg-slate-950 text-white flex flex-col shrink-0">
-      <div className="px-6 py-6 border-b border-slate-800">
-        <div className="flex items-center gap-3">
-          <div className="bg-purple-600 p-2 rounded-lg">
-            <BrainCircuit className="w-6 h-6" />
-          </div>
-
-          <div>
-            <h1 className="text-xl font-bold tracking-wide">
-              Recall
-            </h1>
-            <p className="text-xs text-slate-400">
-              Personal Knowledge Assistant
-            </p>
-          </div>
-        </div>
+    <aside className="flex min-h-screen w-64 shrink-0 flex-col bg-slate-950 text-white">
+      <div className="border-b border-slate-800 px-6 py-6">
+        <h1 className="text-2xl font-bold tracking-tight">Recall</h1>
+        <p className="mt-1 text-xs text-slate-400">
+          Your personal AI memory
+        </p>
       </div>
 
-      <nav className="flex-1 px-3 py-6 space-y-2">
-        <p className="px-3 mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">
-          Workspace
-        </p>
-
+      <nav className="flex-1 space-y-1 px-3 py-6">
         {navigation.map((item) => {
           const Icon = item.icon;
-
           const active =
-            item.href === "/"
-              ? pathname === "/"
-              : pathname.startsWith(item.href);
+            pathname === item.href ||
+            (item.href !== "/" && pathname.startsWith(item.href + "/"));
 
           return (
             <Link
               key={item.href}
               href={item.href}
-              className={`flex items-center gap-3 px-3 py-3 rounded-lg text-sm transition-colors ${
+              className={`flex items-center gap-3 rounded-lg px-3 py-3 text-sm transition ${
                 active
-                  ? "bg-purple-600 text-white"
-                  : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                  ? "bg-slate-800 font-medium text-white"
+                  : "text-slate-400 hover:bg-slate-900 hover:text-white"
               }`}
             >
-              <Icon className="w-5 h-5" />
-              <span>{item.name}</span>
+              <Icon size={18} />
+              {item.name}
             </Link>
           );
         })}
       </nav>
 
-      <div className="p-4 border-t border-slate-800">
-        <div className="text-xs text-slate-500">
-          Recall
+      <div className="border-t border-slate-800 p-4">
+        <div className="mb-4 flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-700 text-sm font-semibold">
+            {initials || "U"}
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-medium text-white">
+              {displayName}
+            </p>
+            <p className="truncate text-xs text-slate-400">
+              {user?.email}
+            </p>
+          </div>
         </div>
 
-        <div className="text-sm text-slate-400 mt-1">
-          Your personal knowledge and action assistant
-        </div>
+        <button
+          onClick={handleLogout}
+          className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-400 transition hover:bg-red-950/40 hover:text-red-400"
+        >
+          <LogOut size={18} />
+          Sign out
+        </button>
       </div>
     </aside>
   );

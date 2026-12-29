@@ -124,10 +124,15 @@ def get_response_text(response_content) -> str:
 # ACTION EXTRACTION
 # --------------------------------------------------
 
-async def extract_actions_for_record(record_id: str) -> dict:
+async def extract_actions_for_record(
+    record_id: str,
+    user_id: str,
+) -> dict:
     """
     Generate AI action suggestions from a saved record
     and its original source content.
+
+    All database access is scoped to the authenticated user.
     """
 
     if mongodb.db is None:
@@ -139,11 +144,14 @@ async def extract_actions_for_record(record_id: str) -> dict:
     record_object_id = ObjectId(record_id)
 
     # --------------------------------------------------
-    # STEP 1: FETCH RECORD
+    # STEP 1: FETCH USER-OWNED RECORD
     # --------------------------------------------------
 
     record = await mongodb.db["records"].find_one(
-        {"_id": record_object_id}
+        {
+            "_id": record_object_id,
+            "user_id": user_id,
+        }
     )
 
     if record is None:
@@ -171,7 +179,10 @@ async def extract_actions_for_record(record_id: str) -> dict:
             source_id = ObjectId(source_id)
 
         source = await mongodb.db["sources"].find_one(
-            {"_id": source_id}
+            {
+                "_id": source_id,
+                "user_id": user_id,
+            }
         )
 
         if source:
@@ -204,11 +215,14 @@ async def extract_actions_for_record(record_id: str) -> dict:
     }
 
     # --------------------------------------------------
-    # STEP 4: PREPARE EXISTING ACTIONS
+    # STEP 4: FETCH EXISTING USER-OWNED ACTIONS
     # --------------------------------------------------
 
     existing_actions = await mongodb.db["actions"].find(
-        {"source_record_id": record_object_id}
+        {
+            "user_id": user_id,
+            "source_record_id": record_object_id,
+        }
     ).to_list(length=100)
 
     existing_titles = {
@@ -375,6 +389,7 @@ SAVED RECORD:
         )
 
         action = await create_action(
+            user_id=user_id,
             title=title,
             description=suggestion.get("description"),
             action_type=action_type,

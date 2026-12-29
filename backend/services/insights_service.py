@@ -3,6 +3,7 @@ import json
 import logging
 import re
 from datetime import datetime, timezone, timedelta
+
 from bson import ObjectId
 
 from backend.core import get_llm_client_with_fallback
@@ -191,10 +192,12 @@ def create_insight(
     }
 
 
-async def get_insight_context():
+async def get_insight_context(user_id: str):
     """
     Retrieve records, confirmed relationships and active actions
-    from the existing MongoDB database.
+    belonging only to the authenticated user.
+
+    Actions associated with rejected or missing records are excluded.
     """
 
     if mongodb.db is None:
@@ -207,16 +210,30 @@ async def get_insight_context():
     records_cursor = (
         records_collection
         .find({
-            "verification_status": {"$ne": "rejected"}
+            "user_id": user_id,
+            "verification_status": {"$ne": "rejected"},
         })
         .sort("created_at", -1)
         .limit(60)
     )
 
+    records = await records_cursor.to_list(length=60)
+
+    valid_record_ids = {
+        record["_id"]
+        for record in records
+    }
+
+    if not valid_record_ids:
+        return [], [], []
+
     relationships_cursor = (
         relationships_collection
         .find({
-            "status": "confirmed"
+            "user_id": user_id,
+            "status": "confirmed",
+            "record_a_id": {"$in": list(valid_record_ids)},
+            "record_b_id": {"$in": list(valid_record_ids)},
         })
         .sort("created_at", -1)
         .limit(100)
@@ -225,13 +242,15 @@ async def get_insight_context():
     actions_cursor = (
         actions_collection
         .find({
-            "status": {"$in": ["suggested", "pending"]}
+            "user_id": user_id,
+            "source_record_id": {
+                "$in": list(valid_record_ids)
+            },
+            "status": {"$in": ["suggested", "pending"]},
         })
         .sort("created_at", -1)
         .limit(100)
     )
-
-    records = await records_cursor.to_list(length=60)
 
     relationships = await relationships_cursor.to_list(
         length=100
@@ -665,7 +684,6 @@ Return ONLY valid JSON in this format:
         if not isinstance(action_ids, list):
             continue
 
-        # Only accept IDs that were actually supplied to the LLM.
         record_ids = [
             str(item_id)
             for item_id in record_ids
@@ -678,7 +696,6 @@ Return ONLY valid JSON in this format:
             if str(item_id) in valid_action_ids
         ]
 
-        # Every insight must be traceable to actual data.
         if not record_ids and not action_ids:
             continue
 
@@ -699,7 +716,7 @@ Return ONLY valid JSON in this format:
     return validated_insights
 
 
-async def get_personal_insights():
+async def get_personal_insights(user_id: str):
     """
     Main entry point for generating Personal Insights.
 
@@ -708,10 +725,9 @@ async def get_personal_insights():
 
     try:
         records, relationships, actions = (
-            await get_insight_context()
+            await get_insight_context(user_id)
         )
 
-        # Generate reliable insights directly from database fields.
         rule_based_insights = generate_rule_based_insights(
             records,
             relationships,
@@ -728,17 +744,15 @@ async def get_personal_insights():
             )
 
         except Exception:
-            # Rule-based insights should still be available
-            # even if the AI provider fails.
             logger.exception(
-                "AI insight generation failed."
+                "AI insight generation failed for user %s.",
+                user_id,
             )
 
         all_insights = (
             rule_based_insights + ai_insights
         )
 
-        # Avoid duplicate insights with identical type and title.
         unique_insights = []
         seen = set()
 
@@ -755,7 +769,6 @@ async def get_personal_insights():
             seen.add(key)
             unique_insights.append(insight)
 
-        # Put high-priority insights first.
         severity_order = {
             "high": 0,
             "medium": 1,
@@ -788,6 +801,7 @@ async def get_personal_insights():
 
     except Exception:
         logger.exception(
-            "Personal insights generation failed."
+            "Personal insights generation failed for user %s.",
+            user_id,
         )
         raise

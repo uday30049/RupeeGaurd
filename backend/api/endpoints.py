@@ -15,12 +15,14 @@ from fastapi import (
     UploadFile,
     File,
     HTTPException,
+    Depends,
 )
 from fastapi.responses import StreamingResponse
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 
 from backend.database import mongodb
+from backend.services.auth_dependencies import get_current_user
 from backend.services.insights_service import get_personal_insights
 from backend.services.extraction_service import (
     extract_information,
@@ -47,6 +49,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024
+MAX_RECORDS_PER_USER = 100
 
 ALLOWED_IMAGE_TYPES = {
     ".jpg": "image/jpeg",
@@ -76,15 +79,136 @@ class AskRequest(BaseModel):
 
 
 # --------------------------------------------------
+# USER HELPERS
+# --------------------------------------------------
+
+def get_user_id(current_user: dict) -> str:
+    return str(current_user["_id"])
+
+
+def get_user_object_id(current_user: dict) -> ObjectId:
+    return current_user["_id"]
+
+
+def ensure_database():
+    if mongodb.db is None:
+        raise HTTPException(
+            status_code=503,
+            detail="MongoDB is not connected."
+        )
+
+
+# --------------------------------------------------
+# RECORD LIMIT / CLEANUP
+# --------------------------------------------------
+
+async def enforce_record_limit(user_id: str):
+    """
+    Keep at most MAX_RECORDS_PER_USER records per user.
+
+    Oldest records are removed first. Their associated actions
+    and relationships are deleted. A source is deleted only
+    when no remaining record references it.
+    """
+
+    records_collection = mongodb.db["records"]
+    actions_collection = mongodb.db["actions"]
+    relationships_collection = mongodb.db["relationships"]
+    sources_collection = mongodb.db["sources"]
+
+    cursor = (
+        records_collection
+        .find({"user_id": user_id})
+        .sort([
+            ("created_at", 1),
+            ("_id", 1),
+        ])
+        .limit(100000)
+    )
+
+    records = await cursor.to_list(length=100000)
+
+    excess_count = len(records) - MAX_RECORDS_PER_USER
+
+    if excess_count <= 0:
+        return
+
+    records_to_delete = records[:excess_count]
+
+    record_ids = [
+        record["_id"]
+        for record in records_to_delete
+    ]
+
+    source_ids = {
+        record.get("source_id")
+        for record in records_to_delete
+        if record.get("source_id") is not None
+    }
+
+    await actions_collection.delete_many(
+        {
+            "user_id": user_id,
+            "source_record_id": {"$in": record_ids},
+        }
+    )
+
+    await relationships_collection.delete_many(
+        {
+            "user_id": user_id,
+            "$or": [
+                {"record_a_id": {"$in": record_ids}},
+                {"record_b_id": {"$in": record_ids}},
+            ],
+        }
+    )
+
+    await records_collection.delete_many(
+        {
+            "_id": {"$in": record_ids},
+            "user_id": user_id,
+        }
+    )
+
+    for source_id in source_ids:
+
+        remaining_reference = await records_collection.find_one(
+            {
+                "user_id": user_id,
+                "source_id": source_id,
+            },
+            {"_id": 1},
+        )
+
+        if remaining_reference is None:
+            await sources_collection.delete_one(
+                {
+                    "_id": source_id,
+                    "user_id": user_id,
+                }
+            )
+
+    logger.info(
+        "Record limit enforced for user %s. Removed %s oldest records.",
+        user_id,
+        excess_count,
+    )
+
+
+# --------------------------------------------------
 # SOURCE PROCESSING HELPER
 # --------------------------------------------------
 
 async def save_extracted_record(
     source_id,
     extracted_data,
-    detect_relationships: bool = True
+    user_id: str,
+    detect_relationships: bool = True,
 ):
+    now = datetime.now(timezone.utc)
+
     record_document = {
+        "user_id": user_id,
         "source_id": source_id,
         "type": extracted_data["type"],
         "title": extracted_data["title"],
@@ -92,7 +216,7 @@ async def save_extracted_record(
         "verification_status": "pending",
         "attributes": extracted_data["attributes"],
         "uncertain_fields": extracted_data["uncertain_fields"],
-        "created_at": datetime.now(timezone.utc)
+        "created_at": now,
     }
 
     record_result = await mongodb.db["records"].insert_one(
@@ -102,31 +226,42 @@ async def save_extracted_record(
     record_id = record_result.inserted_id
 
     await mongodb.db["sources"].update_one(
-        {"_id": source_id},
-        {"$set": {"status": "processed"}}
+        {
+            "_id": source_id,
+            "user_id": user_id,
+        },
+        {
+            "$set": {
+                "status": "processed",
+            }
+        }
     )
+
+    await enforce_record_limit(user_id)
 
     if detect_relationships:
         try:
             relationship_result = await create_relationships_for_record(
-                str(record_id)
+                str(record_id),
+                user_id,
             )
 
             logger.info(
                 "Relationship detection completed for record %s: %s",
                 record_id,
-                relationship_result
+                relationship_result,
             )
 
         except Exception:
             logger.exception(
                 "Relationship detection failed for record %s",
-                record_id
+                record_id,
             )
+
     else:
         logger.info(
             "Relationship detection deferred for record %s",
-            record_id
+            record_id,
         )
 
     return record_id
@@ -137,13 +272,13 @@ async def save_extracted_record(
 # --------------------------------------------------
 
 @router.post("/sources")
-async def create_source(request: CreateSourceRequest):
+async def create_source(
+    request: CreateSourceRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    ensure_database()
 
-    if mongodb.db is None:
-        raise HTTPException(
-            status_code=503,
-            detail="MongoDB is not connected."
-        )
+    user_id = get_user_id(current_user)
 
     title = request.title.strip()
     content = request.content.strip()
@@ -151,15 +286,16 @@ async def create_source(request: CreateSourceRequest):
     if not title or not content:
         raise HTTPException(
             status_code=400,
-            detail="Title and content cannot be empty."
+            detail="Title and content cannot be empty.",
         )
 
     source_document = {
+        "user_id": user_id,
         "type": "note",
         "title": title,
         "content": content,
         "status": "received",
-        "created_at": datetime.now(timezone.utc)
+        "created_at": datetime.now(timezone.utc),
     }
 
     try:
@@ -171,7 +307,7 @@ async def create_source(request: CreateSourceRequest):
 
         logger.info(
             "Source saved successfully: %s",
-            source_id
+            source_id,
         )
 
         try:
@@ -179,12 +315,8 @@ async def create_source(request: CreateSourceRequest):
 
             record_id = await save_extracted_record(
                 source_id,
-                extracted_data
-            )
-
-            logger.info(
-                "Extracted record saved: %s",
-                record_id
+                extracted_data,
+                user_id,
             )
 
             return {
@@ -193,35 +325,40 @@ async def create_source(request: CreateSourceRequest):
                 "source_id": str(source_id),
                 "record_id": str(record_id),
                 "extraction": extracted_data,
-                "verification_status": "pending"
+                "verification_status": "pending",
             }
 
         except Exception as extraction_error:
-
             logger.exception(
                 "Extraction failed for source: %s",
-                source_id
+                source_id,
             )
 
             await mongodb.db["sources"].update_one(
-                {"_id": source_id},
-                {"$set": {"status": "extraction_failed"}}
+                {
+                    "_id": source_id,
+                    "user_id": user_id,
+                },
+                {
+                    "$set": {
+                        "status": "extraction_failed",
+                    }
+                },
             )
 
             return {
                 "status": "partial_success",
                 "message": "Note saved, but information extraction failed.",
                 "source_id": str(source_id),
-                "extraction_error": str(extraction_error)
+                "extraction_error": str(extraction_error),
             }
 
     except Exception as error:
-
         logger.exception("Failed to create source")
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to save source."
+            detail="Failed to save source.",
         ) from error
 
 
@@ -230,28 +367,26 @@ async def create_source(request: CreateSourceRequest):
 # --------------------------------------------------
 
 @router.get("/insights")
-async def retrieve_personal_insights():
+async def retrieve_personal_insights(
+    current_user: dict = Depends(get_current_user),
+):
+    ensure_database()
 
-    if mongodb.db is None:
-        raise HTTPException(
-            status_code=503,
-            detail="MongoDB is not connected."
-        )
+    user_id = get_user_id(current_user)
 
     try:
-        result = await get_personal_insights()
+        result = await get_personal_insights(user_id)
 
         return jsonable_encoder(result)
 
     except Exception as error:
-
         logger.exception(
             "Failed to generate personal insights."
         )
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to generate personal insights."
+            detail="Failed to generate personal insights.",
         ) from error
 
 
@@ -260,18 +395,18 @@ async def retrieve_personal_insights():
 # --------------------------------------------------
 
 @router.post("/sources/upload")
-async def upload_source(file: UploadFile = File(...)):
+async def upload_source(
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
+):
+    ensure_database()
 
-    if mongodb.db is None:
-        raise HTTPException(
-            status_code=503,
-            detail="MongoDB is not connected."
-        )
+    user_id = get_user_id(current_user)
 
     if not file.filename:
         raise HTTPException(
             status_code=400,
-            detail="Please select a file."
+            detail="Please select a file.",
         )
 
     filename = Path(file.filename).name
@@ -280,7 +415,7 @@ async def upload_source(file: UploadFile = File(...)):
     if extension != ".pdf" and extension not in ALLOWED_IMAGE_TYPES:
         raise HTTPException(
             status_code=400,
-            detail="Only PDF, JPG, JPEG, PNG and WEBP files are supported."
+            detail="Only PDF, JPG, JPEG, PNG and WEBP files are supported.",
         )
 
     try:
@@ -289,13 +424,13 @@ async def upload_source(file: UploadFile = File(...)):
         if not file_bytes:
             raise HTTPException(
                 status_code=400,
-                detail="The uploaded file is empty."
+                detail="The uploaded file is empty.",
             )
 
         if len(file_bytes) > MAX_UPLOAD_SIZE:
             raise HTTPException(
                 status_code=413,
-                detail="File size must not exceed 10 MB."
+                detail="File size must not exceed 10 MB.",
             )
 
         if extension == ".pdf":
@@ -303,20 +438,18 @@ async def upload_source(file: UploadFile = File(...)):
             if not file_bytes.startswith(b"%PDF"):
                 raise HTTPException(
                     status_code=400,
-                    detail="The uploaded file is not a valid PDF."
+                    detail="The uploaded file is not a valid PDF.",
                 )
 
             content_type = "application/pdf"
 
             try:
-                pdf_reader = PdfReader(
-                    BytesIO(file_bytes)
-                )
+                pdf_reader = PdfReader(BytesIO(file_bytes))
 
                 if pdf_reader.is_encrypted:
                     raise HTTPException(
                         status_code=400,
-                        detail="Password-protected PDFs are not supported."
+                        detail="Password-protected PDFs are not supported.",
                     )
 
                 extracted_pages = []
@@ -337,7 +470,7 @@ async def upload_source(file: UploadFile = File(...)):
 
                 raise HTTPException(
                     status_code=400,
-                    detail="Unable to read this PDF."
+                    detail="Unable to read this PDF.",
                 ) from error
 
             if not extracted_text.strip():
@@ -347,11 +480,10 @@ async def upload_source(file: UploadFile = File(...)):
                         "No selectable text was found in this PDF. "
                         "It may be a scanned document. "
                         "Scanned PDF OCR is not supported yet."
-                    )
+                    ),
                 )
 
         else:
-
             content_type = ALLOWED_IMAGE_TYPES[extension]
 
             valid_image = False
@@ -373,21 +505,22 @@ async def upload_source(file: UploadFile = File(...)):
             if not valid_image:
                 raise HTTPException(
                     status_code=400,
-                    detail="The uploaded image file is invalid."
+                    detail="The uploaded image file is invalid.",
                 )
 
             extracted_text = await extract_text_from_image(
                 file_bytes,
-                content_type
+                content_type,
             )
 
         if not extracted_text.strip():
             raise HTTPException(
                 status_code=422,
-                detail="No readable information was found in this file."
+                detail="No readable information was found in this file.",
             )
 
         source_document = {
+            "user_id": user_id,
             "type": "file",
             "title": filename,
             "content": extracted_text,
@@ -396,7 +529,7 @@ async def upload_source(file: UploadFile = File(...)):
             "file_size": len(file_bytes),
             "file_data": Binary(file_bytes),
             "status": "received",
-            "created_at": datetime.now(timezone.utc)
+            "created_at": datetime.now(timezone.utc),
         }
 
         source_result = await mongodb.db["sources"].insert_one(
@@ -407,7 +540,7 @@ async def upload_source(file: UploadFile = File(...)):
 
         logger.info(
             "Uploaded source saved: %s",
-            source_id
+            source_id,
         )
 
         try:
@@ -417,7 +550,8 @@ async def upload_source(file: UploadFile = File(...)):
 
             record_id = await save_extracted_record(
                 source_id,
-                extracted_data
+                extracted_data,
+                user_id,
             )
 
             return {
@@ -427,19 +561,25 @@ async def upload_source(file: UploadFile = File(...)):
                 "record_id": str(record_id),
                 "file_name": filename,
                 "extraction": extracted_data,
-                "verification_status": "pending"
+                "verification_status": "pending",
             }
 
         except Exception as extraction_error:
-
             logger.exception(
                 "Information extraction failed for uploaded source: %s",
-                source_id
+                source_id,
             )
 
             await mongodb.db["sources"].update_one(
-                {"_id": source_id},
-                {"$set": {"status": "extraction_failed"}}
+                {
+                    "_id": source_id,
+                    "user_id": user_id,
+                },
+                {
+                    "$set": {
+                        "status": "extraction_failed",
+                    }
+                },
             )
 
             return {
@@ -449,19 +589,18 @@ async def upload_source(file: UploadFile = File(...)):
                 ),
                 "source_id": str(source_id),
                 "file_name": filename,
-                "extraction_error": str(extraction_error)
+                "extraction_error": str(extraction_error),
             }
 
     except HTTPException:
         raise
 
     except Exception as error:
-
         logger.exception("File upload failed")
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to upload and process the file."
+            detail="Failed to upload and process the file.",
         ) from error
 
     finally:
@@ -473,13 +612,13 @@ async def upload_source(file: UploadFile = File(...)):
 # --------------------------------------------------
 
 @router.get("/sources/{source_id}/file")
-async def get_source_file(source_id: str):
+async def get_source_file(
+    source_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    ensure_database()
 
-    if mongodb.db is None:
-        raise HTTPException(
-            status_code=503,
-            detail="MongoDB is not connected."
-        )
+    user_id = get_user_id(current_user)
 
     try:
         object_id = ObjectId(source_id)
@@ -487,26 +626,27 @@ async def get_source_file(source_id: str):
     except Exception:
         raise HTTPException(
             status_code=400,
-            detail="Invalid source ID."
+            detail="Invalid source ID.",
         )
 
     source = await mongodb.db["sources"].find_one(
         {
             "_id": object_id,
-            "file_data": {"$exists": True}
+            "user_id": user_id,
+            "file_data": {"$exists": True},
         }
     )
 
     if source is None:
         raise HTTPException(
             status_code=404,
-            detail="Uploaded file not found."
+            detail="Uploaded file not found.",
         )
 
     filename = source.get("file_name", "download")
     content_type = source.get(
         "content_type",
-        "application/octet-stream"
+        "application/octet-stream",
     )
 
     encoded_filename = quote(filename)
@@ -518,7 +658,7 @@ async def get_source_file(source_id: str):
             "Content-Disposition": (
                 f"attachment; filename*=UTF-8''{encoded_filename}"
             )
-        }
+        },
     )
 
 
@@ -527,19 +667,20 @@ async def get_source_file(source_id: str):
 # --------------------------------------------------
 
 @router.get("/records")
-async def get_records():
+async def get_records(
+    current_user: dict = Depends(get_current_user),
+):
+    ensure_database()
 
-    if mongodb.db is None:
-        raise HTTPException(
-            status_code=503,
-            detail="MongoDB is not connected."
-        )
+    user_id = get_user_id(current_user)
 
     try:
-        records = await mongodb.db["records"].find().sort(
+        records = await mongodb.db["records"].find(
+            {"user_id": user_id}
+        ).sort(
             "created_at",
-            -1
-        ).to_list(length=100)
+            -1,
+        ).to_list(length=MAX_RECORDS_PER_USER)
 
         for record in records:
             record["_id"] = str(record["_id"])
@@ -550,16 +691,15 @@ async def get_records():
         return {
             "status": "success",
             "count": len(records),
-            "records": jsonable_encoder(records)
+            "records": jsonable_encoder(records),
         }
 
     except Exception as error:
-
         logger.exception("Failed to retrieve records")
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to retrieve records."
+            detail="Failed to retrieve records.",
         ) from error
 
 
@@ -570,14 +710,12 @@ async def get_records():
 @router.patch("/records/{record_id}/review")
 async def review_record(
     record_id: str,
-    request: ReviewRecordRequest
+    request: ReviewRecordRequest,
+    current_user: dict = Depends(get_current_user),
 ):
+    ensure_database()
 
-    if mongodb.db is None:
-        raise HTTPException(
-            status_code=503,
-            detail="MongoDB is not connected."
-        )
+    user_id = get_user_id(current_user)
 
     try:
         object_id = ObjectId(record_id)
@@ -585,33 +723,34 @@ async def review_record(
     except Exception:
         raise HTTPException(
             status_code=400,
-            detail="Invalid record ID."
+            detail="Invalid record ID.",
         )
 
     record = await mongodb.db["records"].find_one(
-        {"_id": object_id}
+        {
+            "_id": object_id,
+            "user_id": user_id,
+        }
     )
 
     if record is None:
         raise HTTPException(
             status_code=404,
-            detail="Record not found."
+            detail="Record not found.",
         )
 
     update_data = {}
 
     if request.action == "confirm":
-
         update_data = {
             "verification_status": "confirmed",
-            "reviewed_at": datetime.now(timezone.utc)
+            "reviewed_at": datetime.now(timezone.utc),
         }
 
     elif request.action == "reject":
-
         update_data = {
             "verification_status": "rejected",
-            "reviewed_at": datetime.now(timezone.utc)
+            "reviewed_at": datetime.now(timezone.utc),
         }
 
     elif request.action == "edit":
@@ -619,17 +758,16 @@ async def review_record(
         if request.title is None and request.attributes is None:
             raise HTTPException(
                 status_code=400,
-                detail="Provide a title or attributes to edit."
+                detail="Provide a title or attributes to edit.",
             )
 
         if request.title is not None:
-
             title = request.title.strip()
 
             if not title:
                 raise HTTPException(
                     status_code=400,
-                    detail="Title cannot be empty."
+                    detail="Title cannot be empty.",
                 )
 
             update_data["title"] = title
@@ -642,12 +780,18 @@ async def review_record(
 
     try:
         await mongodb.db["records"].update_one(
-            {"_id": object_id},
-            {"$set": update_data}
+            {
+                "_id": object_id,
+                "user_id": user_id,
+            },
+            {"$set": update_data},
         )
 
         updated_record = await mongodb.db["records"].find_one(
-            {"_id": object_id}
+            {
+                "_id": object_id,
+                "user_id": user_id,
+            }
         )
 
         updated_record["_id"] = str(updated_record["_id"])
@@ -660,19 +804,18 @@ async def review_record(
         return {
             "status": "success",
             "message": f"Record {request.action} successful.",
-            "record": jsonable_encoder(updated_record)
+            "record": jsonable_encoder(updated_record),
         }
 
     except Exception as error:
-
         logger.exception(
             "Failed to review record: %s",
-            record_id
+            record_id,
         )
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to update record."
+            detail="Failed to update record.",
         ) from error
 
 
@@ -681,26 +824,27 @@ async def review_record(
 # --------------------------------------------------
 
 @router.get("/relationships")
-async def get_relationships():
+async def get_relationships(
+    current_user: dict = Depends(get_current_user),
+):
+    ensure_database()
 
-    if mongodb.db is None:
-        raise HTTPException(
-            status_code=503,
-            detail="MongoDB is not connected."
-        )
+    user_id = get_user_id(current_user)
 
     try:
         relationships = await mongodb.db["relationships"].find(
-            {"status": "suggested"}
+            {
+                "user_id": user_id,
+                "status": "suggested",
+            }
         ).sort(
             "created_at",
-            -1
+            -1,
         ).limit(100).to_list(length=100)
 
         record_ids = set()
 
         for relationship in relationships:
-
             record_a_id = relationship.get("record_a_id")
             record_b_id = relationship.get("record_b_id")
 
@@ -713,7 +857,8 @@ async def get_relationships():
         records = await mongodb.db["records"].find(
             {
                 "_id": {"$in": list(record_ids)},
-                "verification_status": {"$ne": "rejected"}
+                "user_id": user_id,
+                "verification_status": {"$ne": "rejected"},
             }
         ).to_list(length=200)
 
@@ -725,7 +870,6 @@ async def get_relationships():
         results = []
 
         for relationship in relationships:
-
             record_a_id = relationship.get("record_a_id")
             record_b_id = relationship.get("record_b_id")
 
@@ -751,7 +895,7 @@ async def get_relationships():
                     "type": record_a.get("type"),
                     "verification_status": record_a.get(
                         "verification_status"
-                    )
+                    ),
                 },
                 "record_b": {
                     "id": str(record_b["_id"]),
@@ -759,8 +903,8 @@ async def get_relationships():
                     "type": record_b.get("type"),
                     "verification_status": record_b.get(
                         "verification_status"
-                    )
-                }
+                    ),
+                },
             }
 
             results.append(
@@ -770,31 +914,28 @@ async def get_relationships():
         return {
             "status": "success",
             "count": len(results),
-            "relationships": results
+            "relationships": results,
         }
 
     except Exception as error:
-
         logger.exception("Failed to retrieve relationships")
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to retrieve relationships."
+            detail="Failed to retrieve relationships.",
         ) from error
 
 
 # --------------------------------------------------
-# CONFIRM RELATIONSHIP API
+# CONFIRM / REJECT RELATIONSHIP
 # --------------------------------------------------
 
-@router.patch("/relationships/{relationship_id}/confirm")
-async def confirm_relationship(relationship_id: str):
-
-    if mongodb.db is None:
-        raise HTTPException(
-            status_code=503,
-            detail="MongoDB is not connected."
-        )
+async def update_relationship_status(
+    relationship_id: str,
+    user_id: str,
+    new_status: str,
+):
+    ensure_database()
 
     try:
         object_id = ObjectId(relationship_id)
@@ -802,158 +943,129 @@ async def confirm_relationship(relationship_id: str):
     except Exception:
         raise HTTPException(
             status_code=400,
-            detail="Invalid relationship ID."
+            detail="Invalid relationship ID.",
         )
+
+    collection = mongodb.db["relationships"]
+
+    relationship = await collection.find_one(
+        {
+            "_id": object_id,
+            "user_id": user_id,
+        }
+    )
+
+    if relationship is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Relationship not found.",
+        )
+
+    result = await collection.update_one(
+        {
+            "_id": object_id,
+            "user_id": user_id,
+            "status": "suggested",
+        },
+        {
+            "$set": {
+                "status": new_status,
+                "reviewed_at": datetime.now(timezone.utc),
+            }
+        },
+    )
+
+    if result.matched_count == 0:
+        raise HTTPException(
+            status_code=409,
+            detail="This relationship has already been reviewed.",
+        )
+
+    updated = await collection.find_one(
+        {
+            "_id": object_id,
+            "user_id": user_id,
+        }
+    )
+
+    updated["_id"] = str(updated["_id"])
+
+    if updated.get("record_a_id"):
+        updated["record_a_id"] = str(updated["record_a_id"])
+
+    if updated.get("record_b_id"):
+        updated["record_b_id"] = str(updated["record_b_id"])
+
+    return updated
+
+
+@router.patch("/relationships/{relationship_id}/confirm")
+async def confirm_relationship(
+    relationship_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    user_id = get_user_id(current_user)
 
     try:
-        result = await mongodb.db["relationships"].update_one(
-            {
-                "_id": object_id,
-                "status": "suggested"
-            },
-            {
-                "$set": {
-                    "status": "confirmed",
-                    "reviewed_at": datetime.now(timezone.utc)
-                }
-            }
-        )
-
-        if result.matched_count == 0:
-
-            existing = await mongodb.db["relationships"].find_one(
-                {"_id": object_id}
-            )
-
-            if existing is None:
-                raise HTTPException(
-                    status_code=404,
-                    detail="Relationship not found."
-                )
-
-            raise HTTPException(
-                status_code=409,
-                detail="This relationship has already been reviewed."
-            )
-
-        relationship = await mongodb.db["relationships"].find_one(
-            {"_id": object_id}
-        )
-
-        relationship["_id"] = str(relationship["_id"])
-        relationship["record_a_id"] = str(
-            relationship["record_a_id"]
-        )
-        relationship["record_b_id"] = str(
-            relationship["record_b_id"]
+        relationship = await update_relationship_status(
+            relationship_id,
+            user_id,
+            "confirmed",
         )
 
         return {
             "status": "success",
             "message": "Relationship confirmed successfully.",
-            "relationship": jsonable_encoder(relationship)
+            "relationship": jsonable_encoder(relationship),
         }
 
     except HTTPException:
         raise
 
     except Exception as error:
-
         logger.exception(
             "Failed to confirm relationship: %s",
-            relationship_id
+            relationship_id,
         )
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to confirm relationship."
+            detail="Failed to confirm relationship.",
         ) from error
 
 
-# --------------------------------------------------
-# REJECT RELATIONSHIP API
-# --------------------------------------------------
-
 @router.patch("/relationships/{relationship_id}/reject")
-async def reject_relationship(relationship_id: str):
-
-    if mongodb.db is None:
-        raise HTTPException(
-            status_code=503,
-            detail="MongoDB is not connected."
-        )
+async def reject_relationship(
+    relationship_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    user_id = get_user_id(current_user)
 
     try:
-        object_id = ObjectId(relationship_id)
-
-    except Exception:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid relationship ID."
-        )
-
-    try:
-        result = await mongodb.db["relationships"].update_one(
-            {
-                "_id": object_id,
-                "status": "suggested"
-            },
-            {
-                "$set": {
-                    "status": "rejected",
-                    "reviewed_at": datetime.now(timezone.utc)
-                }
-            }
-        )
-
-        if result.matched_count == 0:
-
-            existing = await mongodb.db["relationships"].find_one(
-                {"_id": object_id}
-            )
-
-            if existing is None:
-                raise HTTPException(
-                    status_code=404,
-                    detail="Relationship not found."
-                )
-
-            raise HTTPException(
-                status_code=409,
-                detail="This relationship has already been reviewed."
-            )
-
-        relationship = await mongodb.db["relationships"].find_one(
-            {"_id": object_id}
-        )
-
-        relationship["_id"] = str(relationship["_id"])
-        relationship["record_a_id"] = str(
-            relationship["record_a_id"]
-        )
-        relationship["record_b_id"] = str(
-            relationship["record_b_id"]
+        relationship = await update_relationship_status(
+            relationship_id,
+            user_id,
+            "rejected",
         )
 
         return {
             "status": "success",
             "message": "Relationship rejected successfully.",
-            "relationship": jsonable_encoder(relationship)
+            "relationship": jsonable_encoder(relationship),
         }
 
     except HTTPException:
         raise
 
     except Exception as error:
-
         logger.exception(
             "Failed to reject relationship: %s",
-            relationship_id
+            relationship_id,
         )
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to reject relationship."
+            detail="Failed to reject relationship.",
         ) from error
 
 
@@ -970,22 +1082,21 @@ async def list_actions(
         "dismissed",
     ]] = None,
     limit: int = 100,
+    current_user: dict = Depends(get_current_user),
 ):
-
-    if mongodb.db is None:
-        raise HTTPException(
-            status_code=503,
-            detail="MongoDB is not connected."
-        )
+    ensure_database()
 
     if limit < 1 or limit > 200:
         raise HTTPException(
             status_code=400,
-            detail="Limit must be between 1 and 200."
+            detail="Limit must be between 1 and 200.",
         )
+
+    user_id = get_user_id(current_user)
 
     try:
         actions = await get_actions(
+            user_id=user_id,
             status=status,
             limit=limit,
         )
@@ -1001,26 +1112,29 @@ async def list_actions(
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to retrieve actions."
+            detail="Failed to retrieve actions.",
         ) from error
 
 
 @router.get("/actions/{action_id}")
-async def retrieve_action(action_id: str):
+async def retrieve_action(
+    action_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    ensure_database()
 
-    if mongodb.db is None:
-        raise HTTPException(
-            status_code=503,
-            detail="MongoDB is not connected."
-        )
+    user_id = get_user_id(current_user)
 
     try:
-        action = await get_action(action_id)
+        action = await get_action(
+            action_id,
+            user_id,
+        )
 
         if action is None:
             raise HTTPException(
                 status_code=404,
-                detail="Action not found."
+                detail="Action not found.",
             )
 
         return {
@@ -1039,34 +1153,40 @@ async def retrieve_action(action_id: str):
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to retrieve action."
+            detail="Failed to retrieve action.",
         ) from error
 
 
 @router.post("/actions/{action_id}/confirm")
-async def approve_action(action_id: str):
+async def approve_action(
+    action_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    ensure_database()
 
-    if mongodb.db is None:
-        raise HTTPException(
-            status_code=503,
-            detail="MongoDB is not connected."
-        )
+    user_id = get_user_id(current_user)
 
     try:
-        action = await confirm_action(action_id)
+        action = await confirm_action(
+            action_id,
+            user_id,
+        )
 
         if action is None:
-            existing = await get_action(action_id)
+            existing = await get_action(
+                action_id,
+                user_id,
+            )
 
             if existing is None:
                 raise HTTPException(
                     status_code=404,
-                    detail="Action not found."
+                    detail="Action not found.",
                 )
 
             raise HTTPException(
                 status_code=409,
-                detail="This action cannot be confirmed in its current status."
+                detail="This action cannot be confirmed in its current status.",
             )
 
         return {
@@ -1086,34 +1206,40 @@ async def approve_action(action_id: str):
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to confirm action."
+            detail="Failed to confirm action.",
         ) from error
 
 
 @router.post("/actions/{action_id}/dismiss")
-async def reject_action(action_id: str):
+async def reject_action(
+    action_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    ensure_database()
 
-    if mongodb.db is None:
-        raise HTTPException(
-            status_code=503,
-            detail="MongoDB is not connected."
-        )
+    user_id = get_user_id(current_user)
 
     try:
-        action = await dismiss_action(action_id)
+        action = await dismiss_action(
+            action_id,
+            user_id,
+        )
 
         if action is None:
-            existing = await get_action(action_id)
+            existing = await get_action(
+                action_id,
+                user_id,
+            )
 
             if existing is None:
                 raise HTTPException(
                     status_code=404,
-                    detail="Action not found."
+                    detail="Action not found.",
                 )
 
             raise HTTPException(
                 status_code=409,
-                detail="This action cannot be dismissed in its current status."
+                detail="This action cannot be dismissed in its current status.",
             )
 
         return {
@@ -1133,34 +1259,40 @@ async def reject_action(action_id: str):
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to dismiss action."
+            detail="Failed to dismiss action.",
         ) from error
 
 
 @router.post("/actions/{action_id}/complete")
-async def mark_action_completed(action_id: str):
+async def mark_action_completed(
+    action_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    ensure_database()
 
-    if mongodb.db is None:
-        raise HTTPException(
-            status_code=503,
-            detail="MongoDB is not connected."
-        )
+    user_id = get_user_id(current_user)
 
     try:
-        action = await complete_action(action_id)
+        action = await complete_action(
+            action_id,
+            user_id,
+        )
 
         if action is None:
-            existing = await get_action(action_id)
+            existing = await get_action(
+                action_id,
+                user_id,
+            )
 
             if existing is None:
                 raise HTTPException(
                     status_code=404,
-                    detail="Action not found."
+                    detail="Action not found.",
                 )
 
             raise HTTPException(
                 status_code=409,
-                detail="Only pending actions can be completed."
+                detail="Only pending actions can be completed.",
             )
 
         return {
@@ -1180,7 +1312,7 @@ async def mark_action_completed(action_id: str):
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to complete action."
+            detail="Failed to complete action.",
         ) from error
 
 
@@ -1189,16 +1321,19 @@ async def mark_action_completed(action_id: str):
 # --------------------------------------------------
 
 @router.post("/records/{record_id}/extract-actions")
-async def extract_record_actions(record_id: str):
+async def extract_record_actions(
+    record_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    ensure_database()
 
-    if mongodb.db is None:
-        raise HTTPException(
-            status_code=503,
-            detail="MongoDB is not connected."
-        )
+    user_id = get_user_id(current_user)
 
     try:
-        result = await extract_actions_for_record(record_id)
+        result = await extract_actions_for_record(
+            record_id,
+            user_id,
+        )
 
         return {
             "status": "success",
@@ -1209,18 +1344,18 @@ async def extract_record_actions(record_id: str):
     except ValueError as error:
         raise HTTPException(
             status_code=400,
-            detail=str(error)
+            detail=str(error),
         )
 
     except Exception as error:
         logger.exception(
             "Action extraction failed for record %s",
-            record_id
+            record_id,
         )
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to extract actions."
+            detail="Failed to extract actions.",
         ) from error
 
 
@@ -1229,30 +1364,35 @@ async def extract_record_actions(record_id: str):
 # --------------------------------------------------
 
 @router.post("/ask")
-async def ask_assistant(request: AskRequest):
+async def ask_assistant(
+    request: AskRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    user_id = get_user_id(current_user)
 
     try:
-        result = await answer_question(request.question)
+        result = await answer_question(
+            request.question,
+            user_id,
+        )
 
         return {
             "status": "success",
             "question": request.question,
             "answer": result["answer"],
-            "sources": result["sources"]
+            "sources": result["sources"],
         }
 
     except ValueError as error:
-
         raise HTTPException(
             status_code=400,
-            detail=str(error)
+            detail=str(error),
         )
 
     except Exception as error:
-
         logger.exception("Assistant question failed")
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to process your question."
+            detail="Failed to process your question.",
         ) from error

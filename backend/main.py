@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.api.endpoints import router
 from backend.api.gmail import router as gmail_router
+from backend.api.auth import router as auth_router
 
 from backend.database.mongodb import (
     connect_to_mongodb,
@@ -27,12 +28,10 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Connect to MongoDB when the application starts
     await connect_to_mongodb()
 
     yield
 
-    # Close MongoDB connection when the application stops
     await close_mongodb_connection()
 
 
@@ -49,8 +48,11 @@ async def list_routes():
     return {"routes": routes}
 
 
-# Configure CORS
-origins_env = os.getenv("CORS_ORIGINS", "http://localhost:3000")
+origins_env = os.getenv(
+    "CORS_ORIGINS",
+    "http://localhost:3000"
+)
+
 origins = [
     origin.strip()
     for origin in origins_env.split(",")
@@ -73,12 +75,16 @@ async def health_check():
 
 app.include_router(router, prefix="/api")
 app.include_router(gmail_router, prefix="/api")
+app.include_router(auth_router, prefix="/api")
 
 
 if __name__ == "__main__":
     workers = multiprocessing.cpu_count() * 2 + 1
 
-    logger.info(f"Starting server with {workers} workers")
+    logger.info(
+        "Starting server with %s workers",
+        workers
+    )
 
     uvicorn.run(
         "backend.main:app",

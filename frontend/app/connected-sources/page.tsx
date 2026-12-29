@@ -1,7 +1,7 @@
-
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useAuth } from "../../components/AuthProvider";
 import {
   Mail,
   RefreshCw,
@@ -11,9 +11,6 @@ import {
   ArrowDownToLine,
   Unplug,
 } from "lucide-react";
-
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 interface GmailSyncResult {
   total_fetched?: number;
@@ -26,6 +23,8 @@ interface GmailSyncResult {
 }
 
 export default function ConnectedSourcesPage() {
+  const { apiFetch } = useAuth();
+
   const [gmailConnected, setGmailConnected] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(true);
   const [connecting, setConnecting] = useState(false);
@@ -43,9 +42,7 @@ export default function ConnectedSourcesPage() {
     setError("");
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/gmail/status`
-      );
+      const response = await apiFetch("/api/gmail/status");
 
       if (!response.ok) {
         throw new Error("Unable to check Gmail connection.");
@@ -62,7 +59,7 @@ export default function ConnectedSourcesPage() {
     } finally {
       setCheckingStatus(false);
     }
-  }, []);
+  }, [apiFetch]);
 
   useEffect(() => {
     checkGmailStatus();
@@ -95,9 +92,7 @@ export default function ConnectedSourcesPage() {
     setNotice("");
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/gmail/connect`
-      );
+      const response = await apiFetch("/api/gmail/connect");
 
       if (!response.ok) {
         throw new Error("Unable to start Gmail connection.");
@@ -127,12 +122,9 @@ export default function ConnectedSourcesPage() {
     setSyncResult(null);
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/gmail/sync`,
-        {
-          method: "POST",
-        }
-      );
+      const response = await apiFetch("/api/gmail/sync", {
+        method: "POST",
+      });
 
       const data = await response.json();
 
@@ -169,12 +161,9 @@ export default function ConnectedSourcesPage() {
     setSyncResult(null);
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/gmail/disconnect`,
-        {
-          method: "POST",
-        }
-      );
+      const response = await apiFetch("/api/gmail/disconnect", {
+        method: "POST",
+      });
 
       const data = await response.json();
 

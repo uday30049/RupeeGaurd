@@ -296,10 +296,6 @@ def calculate_intent_boost(
 
     boost = 0
 
-    # --------------------------------------------------
-    # IMPORTANT EVENTS
-    # --------------------------------------------------
-
     if intent["important_events"]:
 
         if importance == "high":
@@ -317,10 +313,6 @@ def calculate_intent_boost(
         if category in {"promotion", "newsletter"}:
             boost -= 20
 
-    # --------------------------------------------------
-    # PURCHASES AND BOOKINGS
-    # --------------------------------------------------
-
     if intent["purchases"]:
 
         if category in PURCHASE_CATEGORIES:
@@ -328,10 +320,6 @@ def calculate_intent_boost(
 
         if category == "promotion":
             boost -= 8
-
-    # --------------------------------------------------
-    # UPCOMING EVENTS
-    # --------------------------------------------------
 
     if intent["upcoming"]:
 
@@ -355,8 +343,6 @@ def calculate_intent_boost(
                 boost += 14
 
             else:
-                # A past deadline may still matter if
-                # the associated task remains unresolved.
                 if requires_action:
                     boost += 8
 
@@ -365,10 +351,6 @@ def calculate_intent_boost(
 
         if record_status in {"plan", "possibility"}:
             boost += 4
-
-    # --------------------------------------------------
-    # DEADLINES
-    # --------------------------------------------------
 
     if intent["deadlines"]:
 
@@ -389,10 +371,6 @@ def calculate_intent_boost(
 
         if requires_action:
             boost += 5
-
-    # --------------------------------------------------
-    # ACTIONABLE AND UNRESOLVED RECORDS
-    # --------------------------------------------------
 
     if intent["actions"]:
 
@@ -442,7 +420,6 @@ def calculate_relevance(
         elif token in searchable["all"]:
             score += 1
 
-    # Include original source content in relevance scoring.
     source_content = str(record.get("source_content", ""))
     source_title = str(record.get("source_title", ""))
 
@@ -454,7 +431,6 @@ def calculate_relevance(
         if token in source_tokens:
             score += 2
 
-    # Exact phrase match.
     normalized_phrase = " ".join(query_phrase.lower().split())
 
     if (
@@ -469,15 +445,12 @@ def calculate_relevance(
     ):
         score += 5
 
-    # Give email records additional relevance when the user
-    # explicitly asks about emails.
     if intent is None:
         intent = detect_query_intent(query_phrase)
 
     if intent["email"] and record.get("source_type") == "email":
         score += 12
 
-    # Apply query-specific importance and date ranking.
     current_date = datetime.now().astimezone().date()
 
     score += calculate_intent_boost(
@@ -503,9 +476,12 @@ def serialize_record(record: dict) -> dict:
     return record
 
 
-async def attach_source_content(records: list) -> None:
+async def attach_source_content(
+    records: list,
+    user_id: str,
+) -> None:
     """
-    Fetch original source documents for records.
+    Fetch original source documents belonging to this user.
 
     Supports both ObjectId and string source_id values.
     """
@@ -535,7 +511,8 @@ async def attach_source_content(records: list) -> None:
         return
 
     cursor = sources_collection.find({
-        "_id": {"$in": list(source_ids)}
+        "_id": {"$in": list(source_ids)},
+        "user_id": user_id,
     })
 
     sources = await cursor.to_list(length=len(source_ids))
@@ -572,6 +549,7 @@ async def attach_source_content(records: list) -> None:
 async def retrieve_related_records(
     seed_records: list,
     limit: int,
+    user_id: str,
 ) -> list:
 
     if not seed_records:
@@ -592,7 +570,10 @@ async def retrieve_related_records(
                     {"record_b_id": {"$in": seed_ids}},
                 ]
             },
-            {"status": "confirmed"}
+            {
+                "status": "confirmed",
+                "user_id": user_id,
+            }
         ]
     }).limit(relationship_limit)
 
@@ -662,7 +643,8 @@ async def retrieve_related_records(
 
     related_cursor = records_collection.find({
         "_id": {"$in": list(related_ids)},
-        "verification_status": {"$ne": "rejected"}
+        "user_id": user_id,
+        "verification_status": {"$ne": "rejected"},
     })
 
     related_records = await related_cursor.to_list(
@@ -674,8 +656,10 @@ async def retrieve_related_records(
             str(record["_id"]), []
         )
 
-    # Fetch original sources for connected records too.
-    await attach_source_content(related_records)
+    await attach_source_content(
+        related_records,
+        user_id
+    )
 
     logger.info(
         "Found %d related records from %d confirmed relationships.",
@@ -688,11 +672,19 @@ async def retrieve_related_records(
 
 async def retrieve_records(
     query: str,
+    user_id: str,
     limit: int = 10,
 ) -> list:
+    """
+    Retrieve relevant personal records belonging to one user.
+    Rejected records are excluded.
+    """
 
     if mongodb.db is None:
         raise RuntimeError("MongoDB is not connected.")
+
+    if not user_id:
+        raise ValueError("User ID is required for record retrieval.")
 
     if not query or not query.strip():
         raise ValueError("Search query cannot be empty.")
@@ -712,12 +704,9 @@ async def retrieve_records(
         )
 
         base_filter = {
-            "verification_status": {"$ne": "rejected"}
+            "user_id": user_id,
+            "verification_status": {"$ne": "rejected"},
         }
-
-        # --------------------------------------------------
-        # BROAD QUERY
-        # --------------------------------------------------
 
         if is_broad_query:
 
@@ -729,16 +718,15 @@ async def retrieve_records(
 
             records = await cursor.to_list(length=limit)
 
-            await attach_source_content(records)
+            await attach_source_content(
+                records,
+                user_id
+            )
 
             return [
                 serialize_record(record)
                 for record in records
             ]
-
-        # --------------------------------------------------
-        # QUERY UNDERSTANDING
-        # --------------------------------------------------
 
         original_tokens = tokenize(query)
 
@@ -752,7 +740,10 @@ async def retrieve_records(
 
             records = await cursor.to_list(length=limit)
 
-            await attach_source_content(records)
+            await attach_source_content(
+                records,
+                user_id
+            )
 
             return [
                 serialize_record(record)
@@ -766,10 +757,6 @@ async def retrieve_records(
         intent = detect_query_intent(query)
 
         candidate_records = {}
-
-        # --------------------------------------------------
-        # MONGODB TEXT SEARCH
-        # --------------------------------------------------
 
         try:
 
@@ -810,10 +797,6 @@ async def retrieve_records(
                 exc_info=True
             )
 
-        # --------------------------------------------------
-        # RECENT RECORD SCAN
-        # --------------------------------------------------
-
         recent_cursor = collection.find(
             base_filter
         ).sort(
@@ -827,12 +810,10 @@ async def retrieve_records(
 
         candidates = list(candidate_records.values())
 
-        # Attach original source content before scoring.
-        await attach_source_content(candidates)
-
-        # --------------------------------------------------
-        # RELEVANCE SCORING
-        # --------------------------------------------------
+        await attach_source_content(
+            candidates,
+            user_id
+        )
 
         scored_records = []
 
@@ -861,10 +842,6 @@ async def retrieve_records(
         if not scored_records:
             return []
 
-        # --------------------------------------------------
-        # SELECT DIRECT MATCHES
-        # --------------------------------------------------
-
         seed_count = min(5, limit)
 
         seed_records = [
@@ -872,16 +849,12 @@ async def retrieve_records(
             for _, record in scored_records[:seed_count]
         ]
 
-        # --------------------------------------------------
-        # FIND RELATED RECORDS
-        # --------------------------------------------------
-
         related_records = await retrieve_related_records(
             seed_records,
-            limit
+            limit,
+            user_id
         )
 
-        # Rank related records using the same query intent.
         related_scored = []
 
         for record in related_records:
@@ -900,14 +873,9 @@ async def retrieve_records(
             reverse=True
         )
 
-        # --------------------------------------------------
-        # BUILD FINAL RESULT
-        # --------------------------------------------------
-
         results = []
         included_ids = set()
 
-        # Always include the strongest direct matches first.
         for record in seed_records:
 
             record_id = str(record["_id"])
@@ -918,9 +886,6 @@ async def retrieve_records(
             included_ids.add(record_id)
             results.append(record)
 
-        # Reserve only a small portion of the result set
-        # for connected records, so they cannot crowd out
-        # stronger direct matches.
         related_limit = min(
             3,
             max(0, limit // 4)
@@ -942,8 +907,6 @@ async def retrieve_records(
             results.append(record)
             related_added += 1
 
-        # Fill remaining slots with the next strongest
-        # direct matches.
         for _, record in scored_records[seed_count:]:
 
             if len(results) >= limit:
@@ -969,9 +932,10 @@ async def retrieve_records(
 
         logger.info(
             "Retrieved %d records from %d candidates "
-            "for query: %s | Intent: %s",
+            "for user %s | Query: %s | Intent: %s",
             len(final_results),
             len(candidate_records),
+            user_id,
             query,
             intent
         )
@@ -981,7 +945,8 @@ async def retrieve_records(
     except Exception:
 
         logger.exception(
-            "Record retrieval failed for query: %s",
+            "Record retrieval failed for user %s, query: %s",
+            user_id,
             query
         )
 

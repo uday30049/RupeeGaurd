@@ -18,3 +18,8 @@ python-dotenv==1.2.1
 httpx==0.28.1
 google-api-python-client
 google-auth-oauthlib
+
+# Authentication
+pwdlib[argon2]
+PyJWT
+google-auth

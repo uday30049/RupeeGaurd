@@ -1,7 +1,7 @@
-
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAuth } from "../../components/AuthProvider";
 import {
   Search,
   Database,
@@ -15,10 +15,6 @@ import {
   ChevronDown,
   Sparkles,
 } from "lucide-react";
-
-const API_URL = (
-  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000"
-).replace(/\/$/, "");
 
 interface RecordItem {
   _id: string;
@@ -187,6 +183,8 @@ function getDisplayEntries(attributes?: Record<string, unknown>) {
 }
 
 export default function MyInformationPage() {
+  const { apiFetch } = useAuth();
+
   const [records, setRecords] = useState<RecordItem[]>([]);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<FilterType>("all");
@@ -210,7 +208,7 @@ export default function MyInformationPage() {
     setError("");
 
     try {
-      const response = await fetch(`${API_URL}/api/records`);
+      const response = await apiFetch("/api/records");
 
       if (!response.ok) {
         throw new Error("Unable to fetch saved information.");
@@ -228,7 +226,7 @@ export default function MyInformationPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [apiFetch]);
 
   useEffect(() => {
     fetchRecords();
@@ -266,8 +264,8 @@ export default function MyInformationPage() {
     setError("");
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/records/${recordId}/review`,
+      const response = await apiFetch(
+        `/api/records/${recordId}/review`,
         {
           method: "PATCH",
           headers: {

@@ -6,12 +6,14 @@ import re
 import os
 
 from datetime import datetime, timezone
+
 from email.header import decode_header, make_header
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Depends
 from fastapi.responses import RedirectResponse
 
 from backend.database import mongodb
+
 from backend.services.gmail_service import (
     create_authorization_url,
     complete_authorization,
@@ -22,10 +24,14 @@ from backend.services.gmail_service import (
 )
 
 from backend.services.extraction_service import extract_information
+
 from backend.services.action_extraction_service import (
     extract_actions_for_record,
 )
+
 from backend.api.endpoints import save_extracted_record
+
+from backend.services.auth_dependencies import get_current_user
 
 
 logger = logging.getLogger(__name__)
@@ -86,6 +92,20 @@ IMPORTANT_SUBJECTS = [
     "security alert",
     "registration",
 ]
+
+
+def get_user_id(current_user: dict) -> str:
+    """Extract the authenticated user's MongoDB ID."""
+
+    user_id = current_user.get("_id")
+
+    if not user_id:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid authenticated user."
+        )
+
+    return str(user_id)
 
 
 def decode_email_header(value: str) -> str:
@@ -200,14 +220,27 @@ def is_irrelevant_email(subject: str, sender: str, body: str) -> bool:
     return False
 
 
+# --------------------------------------------------
+# CONNECT GMAIL
+# --------------------------------------------------
+
 @router.get("/connect")
-async def connect_gmail():
+async def connect_gmail(
+    current_user: dict = Depends(get_current_user)
+):
     try:
-        authorization_url = await create_authorization_url()
+        user_id = get_user_id(current_user)
+
+        authorization_url = await create_authorization_url(
+            user_id=user_id
+        )
 
         return {
             "authorization_url": authorization_url
         }
+
+    except HTTPException:
+        raise
 
     except Exception:
         logger.exception("Failed to start Gmail authorization")
@@ -218,12 +251,26 @@ async def connect_gmail():
         )
 
 
+# --------------------------------------------------
+# GMAIL OAUTH CALLBACK
+# --------------------------------------------------
+
 @router.get("/callback")
 async def gmail_callback(
     code: str = Query(None),
     state: str = Query(None),
     error: str = Query(None)
 ):
+    """
+    Google redirects here after Gmail authorization.
+
+    This endpoint does not use the normal access-token dependency
+    because Google's redirect does not carry our Authorization header.
+
+    Instead, the OAuth state identifies the Recall user who
+    originally initiated the Gmail connection.
+    """
+
     if error:
         logger.warning(
             "Google OAuth authorization failed: %s",
@@ -240,9 +287,34 @@ async def gmail_callback(
         )
 
     try:
+        db = mongodb.db
+
+        if db is None:
+            raise RuntimeError("Database is not connected.")
+
+        state_document = await db["gmail_oauth_states"].find_one({
+            "_id": state,
+            "expires_at": {
+                "$gt": datetime.now(timezone.utc)
+            }
+        })
+
+        if not state_document:
+            raise ValueError(
+                "Invalid or expired Gmail OAuth state."
+            )
+
+        user_id = state_document.get("user_id")
+
+        if not user_id:
+            raise ValueError(
+                "OAuth state is not associated with a Recall user."
+            )
+
         await complete_authorization(
             code=code,
-            state=state
+            state=state,
+            user_id=str(user_id)
         )
 
         return RedirectResponse(
@@ -267,14 +339,27 @@ async def gmail_callback(
         )
 
 
+# --------------------------------------------------
+# GMAIL STATUS
+# --------------------------------------------------
+
 @router.get("/status")
-async def gmail_status():
+async def gmail_status(
+    current_user: dict = Depends(get_current_user)
+):
     try:
-        connected = await is_gmail_connected()
+        user_id = get_user_id(current_user)
+
+        connected = await is_gmail_connected(
+            user_id=user_id
+        )
 
         return {
             "connected": connected
         }
+
+    except HTTPException:
+        raise
 
     except Exception:
         logger.exception("Failed to check Gmail status")
@@ -285,10 +370,20 @@ async def gmail_status():
         )
 
 
+# --------------------------------------------------
+# DISCONNECT GMAIL
+# --------------------------------------------------
+
 @router.post("/disconnect")
-async def disconnect_gmail_account():
+async def disconnect_gmail_account(
+    current_user: dict = Depends(get_current_user)
+):
     try:
-        result = await disconnect_gmail()
+        user_id = get_user_id(current_user)
+
+        result = await disconnect_gmail(
+            user_id=user_id
+        )
 
         if result["token_revoked"]:
             message = (
@@ -307,6 +402,9 @@ async def disconnect_gmail_account():
             "message": message
         }
 
+    except HTTPException:
+        raise
+
     except Exception:
         logger.exception("Failed to disconnect Gmail")
 
@@ -316,18 +414,26 @@ async def disconnect_gmail_account():
         )
 
 
+# --------------------------------------------------
+# GMAIL SYNC
+# --------------------------------------------------
+
 @router.post("/sync")
-async def sync_gmail():
+async def sync_gmail(
+    current_user: dict = Depends(get_current_user)
+):
     """
-    Import up to 20 recent Gmail messages.
+    Import up to 20 recent Gmail messages for the authenticated user.
 
     Each relevant email is:
-    1. Saved as a source.
-    2. Extracted into a structured record.
+    1. Saved as a user-specific source.
+    2. Extracted into a user-specific structured record.
     3. Analyzed for actionable tasks and follow-ups.
 
-    Existing Gmail message IDs are skipped to prevent duplicates.
+    Existing Gmail message IDs are skipped per user.
     """
+
+    user_id = get_user_id(current_user)
 
     db = mongodb.db
 
@@ -357,14 +463,20 @@ async def sync_gmail():
 
             try:
                 existing_source = await db["sources"].find_one(
-                    {"gmail_message_id": message_id},
+                    {
+                        "user_id": user_id,
+                        "gmail_message_id": message_id
+                    },
                     {"_id": 1}
                 )
 
                 if existing_source:
                     return "skipped"
 
-                message = await get_message(message_id)
+                message = await get_message(
+                    message_id=message_id,
+                    user_id=user_id
+                )
 
                 payload = message.get("payload", {})
                 headers = payload.get("headers", [])
@@ -402,7 +514,8 @@ async def sync_gmail():
 
                 if is_irrelevant_email(subject, sender, body):
                     logger.info(
-                        "Filtered promotional email: %s",
+                        "Filtered promotional email for user %s: %s",
+                        user_id,
                         subject
                     )
                     return "filtered"
@@ -417,6 +530,7 @@ async def sync_gmail():
                 )
 
                 source_result = await db["sources"].insert_one({
+                    "user_id": user_id,
                     "type": "email",
                     "title": subject or "Imported Gmail message",
                     "content": email_content,
@@ -437,17 +551,22 @@ async def sync_gmail():
                     record_id = await save_extracted_record(
                         source_result.inserted_id,
                         extracted_data,
+                        user_id=user_id,
                         detect_relationships=False
                     )
 
                 except Exception:
                     logger.exception(
-                        "Failed to extract Gmail message %s",
-                        message_id
+                        "Failed to extract Gmail message %s for user %s",
+                        message_id,
+                        user_id
                     )
 
                     await db["sources"].update_one(
-                        {"_id": source_result.inserted_id},
+                        {
+                            "_id": source_result.inserted_id,
+                            "user_id": user_id
+                        },
                         {
                             "$set": {
                                 "status": "extraction_failed"
@@ -461,7 +580,8 @@ async def sync_gmail():
 
                 try:
                     action_result = await extract_actions_for_record(
-                        str(record_id)
+                        str(record_id),
+                        user_id=user_id
                     )
 
                     logger.info(
@@ -483,13 +603,15 @@ async def sync_gmail():
 
             except Exception:
                 logger.exception(
-                    "Failed to import Gmail message %s",
-                    message_id
+                    "Failed to import Gmail message %s for user %s",
+                    message_id,
+                    user_id
                 )
                 return "failed"
 
     try:
         messages = await list_recent_messages(
+            user_id=user_id,
             max_results=MAX_EMAILS_PER_SYNC
         )
 
@@ -523,7 +645,10 @@ async def sync_gmail():
         )
 
     except Exception:
-        logger.exception("Gmail synchronization failed")
+        logger.exception(
+            "Gmail synchronization failed for user %s",
+            user_id
+        )
 
         raise HTTPException(
             status_code=500,

@@ -1,8 +1,8 @@
-
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useAuth } from "../../components/AuthProvider";
 import {
   CheckCircle2,
   Clock,
@@ -16,10 +16,6 @@ import {
   Loader2,
   CircleAlert,
 } from "lucide-react";
-
-const API_URL = (
-  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000"
-).replace(/\/+$/, "");
 
 interface Action {
   _id: string;
@@ -108,6 +104,8 @@ function getStatusStyle(status: string) {
 }
 
 export default function ActionsPage() {
+  const { apiFetch } = useAuth();
+
   const [actions, setActions] = useState<Action[]>([]);
   const [activeFilter, setActiveFilter] = useState<FilterType>("all");
   const [loading, setLoading] = useState(true);
@@ -118,7 +116,6 @@ export default function ActionsPage() {
     null
   );
 
-  // Read the action ID when navigating from Personal Insights.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const actionId = params.get("actionId");
@@ -133,7 +130,7 @@ export default function ActionsPage() {
     try {
       setError("");
 
-      const response = await fetch(`${API_URL}/api/actions`);
+      const response = await apiFetch("/api/actions");
 
       if (!response.ok) {
         throw new Error("Failed to fetch actions.");
@@ -158,13 +155,12 @@ export default function ActionsPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [apiFetch]);
 
   useEffect(() => {
     fetchActions();
   }, [fetchActions]);
 
-  // Scroll to the related action once the actions have loaded.
   useEffect(() => {
     if (!highlightedActionId || loading || actions.length === 0) {
       return;
@@ -196,8 +192,8 @@ export default function ActionsPage() {
       setProcessingId(actionId);
       setError("");
 
-      const response = await fetch(
-        `${API_URL}/api/actions/${actionId}/${operation}`,
+      const response = await apiFetch(
+        `/api/actions/${actionId}/${operation}`,
         {
           method: "POST",
           headers: {
@@ -265,7 +261,6 @@ export default function ActionsPage() {
   return (
     <div className="min-h-screen bg-slate-50 px-4 py-8 sm:px-6 lg:px-10">
       <div className="mx-auto max-w-7xl space-y-8">
-        {/* Header */}
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <div className="mb-2 flex items-center gap-2 text-sm font-medium text-indigo-600">
@@ -292,7 +287,6 @@ export default function ActionsPage() {
           </button>
         </div>
 
-        {/* Opened from Personal Insights banner */}
         {highlightedActionId && (
           <div className="flex flex-col gap-2 rounded-xl border border-indigo-200 bg-indigo-50 p-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-3">
@@ -325,7 +319,6 @@ export default function ActionsPage() {
           </div>
         )}
 
-        {/* Error */}
         {error && (
           <div className="flex items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
             <AlertCircle size={18} />
@@ -333,7 +326,6 @@ export default function ActionsPage() {
           </div>
         )}
 
-        {/* Summary cards */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <SummaryCard
             title="Suggested"
@@ -368,7 +360,6 @@ export default function ActionsPage() {
           />
         </div>
 
-        {/* Actions section */}
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="border-b border-slate-100 p-5 sm:p-6">
             <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
@@ -387,7 +378,6 @@ export default function ActionsPage() {
               </span>
             </div>
 
-            {/* Filters */}
             <div className="mt-5 flex gap-2 overflow-x-auto pb-1">
               {FILTERS.map((filter) => (
                 <button
@@ -405,7 +395,6 @@ export default function ActionsPage() {
             </div>
           </div>
 
-          {/* Loading / Empty / Actions */}
           {loading ? (
             <div className="flex min-h-64 flex-col items-center justify-center gap-3">
               <Loader2 size={30} className="animate-spin text-indigo-600" />
@@ -452,7 +441,6 @@ export default function ActionsPage() {
                     )}
 
                     <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-                      {/* Action details */}
                       <div className="min-w-0 flex-1">
                         <div className="mb-3 flex flex-wrap items-center gap-2">
                           <span
@@ -515,7 +503,6 @@ export default function ActionsPage() {
                         </div>
                       </div>
 
-                      {/* Action buttons */}
                       <div className="flex shrink-0 flex-wrap items-center gap-2 lg:justify-end">
                         {action.status === "suggested" && (
                           <>

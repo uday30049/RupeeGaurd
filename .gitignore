@@ -9,6 +9,7 @@ __pycache__/
 *.py[cod]
 venv/
 .venv/
+.venv311/
 .pytest_cache/
 
 # Next.js

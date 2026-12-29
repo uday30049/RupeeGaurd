@@ -30,6 +30,7 @@ VALID_ACTION_STATUSES = {
 # --------------------------------------------------
 
 class QAState(TypedDict, total=False):
+    user_id: str
     question: str
     records: list
     current_date: str
@@ -569,15 +570,18 @@ async def retrieve_records_node(state: QAState) -> dict:
     """Retrieve relevant personal records from MongoDB."""
 
     question = state["question"]
+    user_id = state["user_id"]
 
     records = await retrieve_records(
         question,
+        user_id=user_id,
         limit=12
     )
 
     logger.info(
-        "LangGraph retrieved %d records.",
-        len(records)
+        "LangGraph retrieved %d records for user %s.",
+        len(records),
+        user_id
     )
 
     return {
@@ -864,7 +868,6 @@ def get_qa_graph():
 
     workflow = StateGraph(QAState)
 
-    # Register nodes.
     workflow.add_node(
         "retrieve_records",
         retrieve_records_node
@@ -895,10 +898,8 @@ def get_qa_graph():
         build_sources_node
     )
 
-    # Entry point.
     workflow.set_entry_point("retrieve_records")
 
-    # Route based on whether retrieval found anything.
     workflow.add_conditional_edges(
         "retrieve_records",
         route_after_retrieval,
@@ -908,7 +909,6 @@ def get_qa_graph():
         }
     )
 
-    # Route based on the user's question.
     workflow.add_conditional_edges(
         "prepare_context",
         route_after_context_preparation,
@@ -918,7 +918,6 @@ def get_qa_graph():
         }
     )
 
-    # All answer paths converge on source preparation.
     workflow.add_edge(
         "empty_response",
         "build_sources"
@@ -946,11 +945,14 @@ def get_qa_graph():
 # PUBLIC SERVICE FUNCTION
 # --------------------------------------------------
 
-async def answer_question(question: str) -> dict:
+async def answer_question(
+    question: str,
+    user_id: str
+) -> dict:
     """
     Answer a personal knowledge question using LangGraph.
 
-    The public interface remains unchanged:
+    The public interface remains:
     {
         "answer": "...",
         "sources": [...]
@@ -960,18 +962,24 @@ async def answer_question(question: str) -> dict:
     if not question or not question.strip():
         raise ValueError("Question cannot be empty.")
 
+    if not user_id:
+        raise ValueError("User ID is required.")
+
     graph = get_qa_graph()
 
     logger.info(
-        "Starting LangGraph QA workflow."
+        "Starting LangGraph QA workflow for user %s.",
+        user_id
     )
 
     result = await graph.ainvoke({
-        "question": question.strip()
+        "question": question.strip(),
+        "user_id": user_id,
     })
 
     logger.info(
-        "LangGraph QA workflow completed."
+        "LangGraph QA workflow completed for user %s.",
+        user_id
     )
 
     return {

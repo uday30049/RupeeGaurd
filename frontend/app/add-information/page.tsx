@@ -1,7 +1,7 @@
-
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useAuth } from "../../components/AuthProvider";
 import {
   Sparkles,
   Save,
@@ -16,10 +16,6 @@ import {
   Mail,
   RefreshCw,
 } from "lucide-react";
-
-const API_URL = (
-  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000"
-).replace(/\/$/, "");
 
 interface ExtractedRecord {
   title?: string;
@@ -194,6 +190,8 @@ function getDisplayEntries(attributes?: Record<string, unknown>) {
 }
 
 export default function AddInformationPage() {
+  const { apiFetch } = useAuth();
+
   const [mode, setMode] = useState<InputMode>("note");
   const [content, setContent] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -203,7 +201,6 @@ export default function AddInformationPage() {
   const [successMessage, setSuccessMessage] = useState("");
   const [record, setRecord] = useState<ExtractedRecord | null>(null);
 
-  // Gmail state
   const [gmailConnected, setGmailConnected] = useState<boolean | null>(null);
   const [gmailLoading, setGmailLoading] = useState(true);
   const [gmailConnecting, setGmailConnecting] = useState(false);
@@ -229,13 +226,12 @@ export default function AddInformationPage() {
     setRecord(null);
   };
 
-  // Check Gmail connection when the page loads.
-  const checkGmailStatus = async () => {
+  const checkGmailStatus = useCallback(async () => {
     setGmailLoading(true);
     setGmailError("");
 
     try {
-      const response = await fetch(`${API_URL}/api/gmail/status`, {
+      const response = await apiFetch("/api/gmail/status", {
         cache: "no-store",
       });
 
@@ -258,19 +254,19 @@ export default function AddInformationPage() {
     } finally {
       setGmailLoading(false);
     }
-  };
+  }, [apiFetch]);
 
   useEffect(() => {
     checkGmailStatus();
-  }, []);
+  }, [checkGmailStatus]);
 
-  // Start Gmail OAuth.
   const handleGmailConnect = async () => {
     setGmailConnecting(true);
     setGmailError("");
 
     try {
-      const response = await fetch(`${API_URL}/api/gmail/connect`);
+      const response = await apiFetch("/api/gmail/connect");
+
       const data = await response.json();
 
       if (!response.ok) {
@@ -283,7 +279,6 @@ export default function AddInformationPage() {
         throw new Error("Google authorization URL was not returned.");
       }
 
-      // Navigate to Google's OAuth authorization page.
       window.location.assign(data.authorization_url);
     } catch (err) {
       setGmailError(
@@ -295,14 +290,13 @@ export default function AddInformationPage() {
     }
   };
 
-  // Import recent Gmail messages.
   const handleGmailSync = async () => {
     setGmailSyncing(true);
     setGmailError("");
     setGmailResult(null);
 
     try {
-      const response = await fetch(`${API_URL}/api/gmail/sync`, {
+      const response = await apiFetch("/api/gmail/sync", {
         method: "POST",
       });
 
@@ -336,7 +330,7 @@ export default function AddInformationPage() {
     resetResult();
 
     try {
-      const response = await fetch(`${API_URL}/api/sources`, {
+      const response = await apiFetch("/api/sources", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -388,7 +382,7 @@ export default function AddInformationPage() {
       const formData = new FormData();
       formData.append("file", selectedFile);
 
-      const response = await fetch(`${API_URL}/api/sources/upload`, {
+      const response = await apiFetch("/api/sources/upload", {
         method: "POST",
         body: formData,
       });
@@ -452,7 +446,6 @@ export default function AddInformationPage() {
         </p>
       </div>
 
-      {/* Gmail Integration */}
       <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-5">
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-start gap-3">
@@ -579,22 +572,10 @@ export default function AddInformationPage() {
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {[
-                {
-                  label: "Imported",
-                  value: gmailResult.imported,
-                },
-                {
-                  label: "Skipped",
-                  value: gmailResult.skipped,
-                },
-                {
-                  label: "Filtered",
-                  value: gmailResult.filtered,
-                },
-                {
-                  label: "Failed",
-                  value: gmailResult.failed,
-                },
+                { label: "Imported", value: gmailResult.imported },
+                { label: "Skipped", value: gmailResult.skipped },
+                { label: "Filtered", value: gmailResult.filtered },
+                { label: "Failed", value: gmailResult.failed },
               ].map((item) => (
                 <div
                   key={item.label}
@@ -623,7 +604,6 @@ export default function AddInformationPage() {
         </p>
       </div>
 
-      {/* Note and file upload */}
       <div className="inline-flex rounded-xl bg-slate-100 p-1">
         <button
           type="button"
