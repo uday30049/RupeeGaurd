@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
@@ -15,6 +16,7 @@ import {
   ChevronDown,
   Mail,
   RefreshCw,
+  X,
 } from "lucide-react";
 
 interface ExtractedRecord {
@@ -38,6 +40,12 @@ interface GmailSyncResult {
 }
 
 type InputMode = "note" | "file";
+type ToastType = "success" | "error";
+
+interface Toast {
+  type: ToastType;
+  message: string;
+}
 
 const HIDDEN_FIELD_PATTERN =
   /^(id|_id|source_id|record_id|user_id|uuid|embedding|metadata|raw_text|extracted_text|file_data|content|confidence_score|internal_id|created_at|updated_at)$/i;
@@ -201,6 +209,8 @@ export default function AddInformationPage() {
   const [successMessage, setSuccessMessage] = useState("");
   const [record, setRecord] = useState<ExtractedRecord | null>(null);
 
+  const [toast, setToast] = useState<Toast | null>(null);
+
   const [gmailConnected, setGmailConnected] = useState<boolean | null>(null);
   const [gmailLoading, setGmailLoading] = useState(true);
   const [gmailConnecting, setGmailConnecting] = useState(false);
@@ -208,6 +218,20 @@ export default function AddInformationPage() {
   const [gmailError, setGmailError] = useState("");
   const [gmailResult, setGmailResult] =
     useState<GmailSyncResult | null>(null);
+
+  useEffect(() => {
+    if (!toast) return;
+
+    const timeout = window.setTimeout(() => {
+      setToast(null);
+    }, 4000);
+
+    return () => window.clearTimeout(timeout);
+  }, [toast]);
+
+  const showToast = (type: ToastType, message: string) => {
+    setToast({ type, message });
+  };
 
   const generateTitle = (text: string) => {
     const cleaned = text.trim().replace(/\s+/g, " ");
@@ -281,11 +305,13 @@ export default function AddInformationPage() {
 
       window.location.assign(data.authorization_url);
     } catch (err) {
-      setGmailError(
+      const message =
         err instanceof Error
           ? err.message
-          : "Unable to start Gmail connection."
-      );
+          : "Unable to start Gmail connection.";
+
+      setGmailError(message);
+      showToast("error", message);
       setGmailConnecting(false);
     }
   };
@@ -309,12 +335,18 @@ export default function AddInformationPage() {
       }
 
       setGmailResult(data);
+      showToast(
+        "success",
+        data.message || "Gmail sync completed successfully."
+      );
     } catch (err) {
-      setGmailError(
+      const message =
         err instanceof Error
           ? err.message
-          : "Unable to sync Gmail. Please try again."
-      );
+          : "Unable to sync Gmail. Please try again.";
+
+      setGmailError(message);
+      showToast("error", message);
     } finally {
       setGmailSyncing(false);
     }
@@ -323,6 +355,7 @@ export default function AddInformationPage() {
   const handleSave = async () => {
     if (!content.trim()) {
       setError("Please enter some information before saving.");
+      showToast("error", "Please enter some information before saving.");
       return;
     }
 
@@ -353,12 +386,16 @@ export default function AddInformationPage() {
       setSuccess(true);
       setSuccessMessage(data.message || "Information saved successfully.");
       setContent("");
+
+      showToast("success", "Information added successfully!");
     } catch (err) {
-      setError(
+      const message =
         err instanceof Error
           ? err.message
-          : "Something went wrong. Please try again."
-      );
+          : "Something went wrong. Please try again.";
+
+      setError(message);
+      showToast("error", message);
     } finally {
       setLoading(false);
     }
@@ -367,11 +404,13 @@ export default function AddInformationPage() {
   const handleUpload = async () => {
     if (!selectedFile) {
       setError("Please select a file before uploading.");
+      showToast("error", "Please select a file before uploading.");
       return;
     }
 
     if (selectedFile.size > 10 * 1024 * 1024) {
       setError("File size must not exceed 10 MB.");
+      showToast("error", "File size must not exceed 10 MB.");
       return;
     }
 
@@ -399,12 +438,16 @@ export default function AddInformationPage() {
       setSuccess(true);
       setSuccessMessage(data.message || "File uploaded successfully.");
       setSelectedFile(null);
+
+      showToast("success", "File added successfully!");
     } catch (err) {
-      setError(
+      const message =
         err instanceof Error
           ? err.message
-          : "Something went wrong. Please try again."
-      );
+          : "Something went wrong. Please try again.";
+
+      setError(message);
+      showToast("error", message);
     } finally {
       setLoading(false);
     }
@@ -427,7 +470,56 @@ export default function AddInformationPage() {
   const displayEntries = getDisplayEntries(record?.attributes);
 
   return (
-    <div className="max-w-4xl mx-auto space-y-8">
+    <div className="relative max-w-4xl mx-auto space-y-8">
+      {toast && (
+        <div
+          role={toast.type === "error" ? "alert" : "status"}
+          className={`fixed right-4 top-5 z-[100] flex w-[calc(100%-2rem)] max-w-sm items-start gap-3 rounded-xl border p-4 shadow-xl sm:right-6 ${
+            toast.type === "success"
+              ? "border-green-200 bg-white"
+              : "border-red-200 bg-white"
+          }`}
+        >
+          <div
+            className={`mt-0.5 shrink-0 rounded-full p-1.5 ${
+              toast.type === "success"
+                ? "bg-green-100 text-green-600"
+                : "bg-red-100 text-red-600"
+            }`}
+          >
+            {toast.type === "success" ? (
+              <CheckCircle2 className="h-5 w-5" />
+            ) : (
+              <AlertCircle className="h-5 w-5" />
+            )}
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <p
+              className={`text-sm font-semibold ${
+                toast.type === "success"
+                  ? "text-green-800"
+                  : "text-red-800"
+              }`}
+            >
+              {toast.type === "success" ? "Success" : "Couldn't complete"}
+            </p>
+            <p className="mt-1 text-sm text-slate-600 break-words">
+              {toast.message}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="Close notification"
+            className="shrink-0 rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       <div>
         <div className="flex items-center gap-2 text-purple-600 mb-2">
           <Sparkles className="w-5 h-5" />
@@ -713,6 +805,10 @@ export default function AddInformationPage() {
                     setError(
                       "Only PDF, JPG, JPEG, PNG and WEBP files are supported."
                     );
+                    showToast(
+                      "error",
+                      "Only PDF, JPG, JPEG, PNG and WEBP files are supported."
+                    );
                     e.target.value = "";
                     return;
                   }
@@ -720,6 +816,7 @@ export default function AddInformationPage() {
                   if (file.size > 10 * 1024 * 1024) {
                     setSelectedFile(null);
                     setError("File size must not exceed 10 MB.");
+                    showToast("error", "File size must not exceed 10 MB.");
                     e.target.value = "";
                     return;
                   }

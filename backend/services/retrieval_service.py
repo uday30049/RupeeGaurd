@@ -2,6 +2,8 @@
 import logging
 import re
 from datetime import datetime, date
+from difflib import get_close_matches
+
 from bson import ObjectId
 
 from backend.database import mongodb
@@ -9,6 +11,10 @@ from backend.database import mongodb
 
 logger = logging.getLogger(__name__)
 
+# Keep the threshold flexible. A single useful match in the
+# title, attributes, type, or original source can be sufficient.
+MIN_RELEVANCE_SCORE = 2
+MIN_RELATED_RELEVANCE_SCORE = 2
 
 STOP_WORDS = {
     "a", "an", "the", "is", "was", "were", "are", "am",
@@ -19,39 +25,109 @@ STOP_WORDS = {
     "tell", "show", "find", "get", "give", "list",
     "about", "for", "from", "to", "of", "in", "on",
     "with", "and", "or", "but", "it", "its",
-    "please", "information", "anything",
-    "saved", "remember", "remembered",
+    "please", "anything", "there", "their",
+    "information", "saved", "remember", "remembered",
+    "am", "are", "been", "being", "me", "mine",
+}
+
+# Normalize common variations into a shared concept.
+TOKEN_NORMALIZATION = {
+    # Purchases
+    "purchase": "purchase",
+    "purchases": "purchase",
+    "purchased": "purchase",
+    "purchasing": "purchase",
+    "buy": "purchase",
+    "buys": "purchase",
+    "bought": "purchase",
+    "buying": "purchase",
+    "shopping": "purchase",
+
+    # Movies
+    "movie": "movie",
+    "movies": "movie",
+    "film": "movie",
+    "films": "movie",
+
+    # Plans
+    "plan": "plan",
+    "plans": "plan",
+    "planned": "plan",
+    "planning": "plan",
+
+    # Appointments
+    "appointment": "appointment",
+    "appointments": "appointment",
+    "meeting": "appointment",
+    "meetings": "appointment",
+    "visit": "appointment",
+    "visits": "appointment",
+
+    # Tasks
+    "task": "task",
+    "tasks": "task",
+    "reminder": "task",
+    "reminders": "task",
+    "todo": "task",
+    "todos": "task",
+
+    # Deadlines
+    "deadline": "deadline",
+    "deadlines": "deadline",
+    "due": "deadline",
+    "expiry": "deadline",
+    "expiration": "deadline",
+    "expired": "deadline",
+
+    # Other common variations
+    "computer": "computer",
+    "computers": "computer",
+    "laptop": "computer",
+    "laptops": "computer",
+    "notebook": "computer",
+    "notebooks": "computer",
+
+    "warranties": "warranty",
+    "warranty": "warranty",
+    "guarantee": "warranty",
+    "guarantees": "warranty",
+
+    "prices": "price",
+    "price": "price",
+    "costs": "price",
+    "cost": "price",
+    "amounts": "price",
+    "amount": "price",
 }
 
 SYNONYMS = {
-    "laptop": ["computer", "notebook"],
     "computer": ["laptop", "notebook"],
-    "bought": ["purchase", "purchased", "buy"],
-    "buy": ["bought", "purchase", "purchased"],
-    "purchased": ["bought", "purchase", "buy"],
-    "purchase": ["bought", "purchased", "buy"],
+    "purchase": ["buy", "bought", "shopping"],
     "warranty": ["guarantee", "coverage"],
-    "guarantee": ["warranty", "coverage"],
     "deadline": ["due", "expiry", "expiration"],
-    "expiry": ["expiration", "deadline", "due"],
     "movie": ["film"],
-    "film": ["movie"],
     "appointment": ["meeting", "visit"],
-    "meeting": ["appointment"],
     "price": ["cost", "amount"],
-    "cost": ["price", "amount"],
-    "reminder": ["task", "followup"],
     "task": ["reminder", "todo"],
 }
 
 BROAD_QUERY_PHRASES = (
     "what have i saved",
     "what information have i saved",
+    "what information is saved",
+    "what information do i have",
+    "what information is stored",
+    "what have i stored",
     "show my information",
     "show everything",
     "list everything",
     "what do you remember",
     "what do i have saved",
+    "what is saved",
+    "what's saved",
+    "what have you saved",
+    "show my saved information",
+    "list my saved information",
 )
 
 EMAIL_QUERY_TERMS = {
@@ -86,16 +162,51 @@ ACTION_CATEGORIES = {
 }
 
 
+def normalize_token(token: str) -> str:
+    """
+    Normalize common word variations and tolerate small typos.
+    """
+
+    token = token.lower().strip()
+
+    if token in TOKEN_NORMALIZATION:
+        return TOKEN_NORMALIZATION[token]
+
+    # Only use fuzzy matching for sufficiently long words.
+    # This avoids matching short, ambiguous words incorrectly.
+    if len(token) >= 6:
+
+        close_matches = get_close_matches(
+            token,
+            TOKEN_NORMALIZATION.keys(),
+            n=1,
+            cutoff=0.82,
+        )
+
+        if close_matches:
+            return TOKEN_NORMALIZATION[close_matches[0]]
+
+    return token
+
+
 def tokenize(text: str) -> set:
-    words = re.findall(r"[a-zA-Z0-9]+", str(text).lower())
+
+    words = re.findall(
+        r"[a-zA-Z0-9]+",
+        str(text).lower(),
+    )
 
     return {
-        word for word in words
-        if len(word) > 1 and word not in STOP_WORDS
+        normalized
+        for word in words
+        if len(word) > 1
+        and word not in STOP_WORDS
+        for normalized in [normalize_token(word)]
     }
 
 
 def expand_query_tokens(tokens: set) -> set:
+
     expanded = set(tokens)
 
     for token in tokens:
@@ -105,6 +216,7 @@ def expand_query_tokens(tokens: set) -> set:
 
 
 def flatten_value(value) -> str:
+
     if value is None:
         return ""
 
@@ -115,16 +227,22 @@ def flatten_value(value) -> str:
         )
 
     if isinstance(value, (list, tuple)):
-        return " ".join(flatten_value(item) for item in value)
+        return " ".join(
+            flatten_value(item)
+            for item in value
+        )
 
     return str(value)
 
 
 def get_record_text(record: dict) -> dict:
+
     title = str(record.get("title", ""))
     record_type = str(record.get("type", ""))
 
-    attributes = flatten_value(record.get("attributes", {}))
+    attributes = flatten_value(
+        record.get("attributes", {})
+    )
 
     full_text = " ".join([
         title,
@@ -143,9 +261,6 @@ def get_record_text(record: dict) -> dict:
 
 
 def detect_query_intent(query: str) -> dict:
-    """
-    Identify the kind of information the user is looking for.
-    """
 
     text = query.lower()
 
@@ -156,6 +271,8 @@ def detect_query_intent(query: str) -> dict:
         "deadlines": False,
         "actions": False,
         "email": False,
+        "movies": False,
+        "planned": False,
     }
 
     if any(term in text for term in (
@@ -169,54 +286,46 @@ def detect_query_intent(query: str) -> dict:
         intent["important_events"] = True
 
     if any(term in text for term in (
-        "purchase",
-        "purchases",
-        "bought",
-        "buy",
-        "shopping",
-        "transaction",
-        "booking",
+        "purchase", "purchases", "purchased",
+        "purchasd", "bought", "buy", "buying",
+        "shopping", "transaction", "booking",
         "bookings",
     )):
         intent["purchases"] = True
 
     if any(term in text for term in (
-        "upcoming",
-        "coming up",
-        "future",
-        "next",
-        "soon",
-        "upcoming event",
+        "plan", "plans", "planned", "planning",
+        "intend", "intending", "considering",
+        "thinking of",
+    )):
+        intent["planned"] = True
+
+    if any(term in text for term in (
+        "upcoming", "coming up", "future",
+        "next", "soon", "upcoming event",
         "upcoming commitment",
     )):
         intent["upcoming"] = True
 
     if any(term in text for term in (
-        "deadline",
-        "deadlines",
-        "due date",
-        "expiry",
-        "expiration",
-        "overdue",
+        "deadline", "deadlines", "due date",
+        "expiry", "expiration", "overdue",
     )):
         intent["deadlines"] = True
 
     if any(term in text for term in (
-        "commitment",
-        "commitments",
-        "require my attention",
-        "requires attention",
-        "need my attention",
-        "action",
-        "actions",
-        "follow up",
-        "follow-up",
-        "pending task",
-        "unresolved",
-        "to do",
-        "todo",
+        "commitment", "commitments",
+        "require my attention", "requires attention",
+        "need my attention", "action", "actions",
+        "follow up", "follow-up", "pending task",
+        "unresolved", "to do", "todo",
     )):
         intent["actions"] = True
+
+    if any(term in text for term in (
+        "movie", "movies", "film", "films",
+    )):
+        intent["movies"] = True
 
     if tokenize(query) & EMAIL_QUERY_TERMS:
         intent["email"] = True
@@ -225,9 +334,6 @@ def detect_query_intent(query: str) -> dict:
 
 
 def parse_record_date(value):
-    """
-    Convert supported date values into date objects.
-    """
 
     if not value:
         return None
@@ -239,7 +345,6 @@ def parse_record_date(value):
         return value
 
     if isinstance(value, str):
-
         try:
             return date.fromisoformat(value[:10])
         except (ValueError, TypeError):
@@ -253,10 +358,6 @@ def calculate_intent_boost(
     intent: dict,
     current_date: date,
 ) -> int:
-    """
-    Increase relevance based on the user's query intent
-    and the record's extracted event metadata.
-    """
 
     attributes = record.get("attributes", {})
 
@@ -300,10 +401,8 @@ def calculate_intent_boost(
 
         if importance == "high":
             boost += 12
-
         elif importance == "medium":
             boost += 6
-
         elif importance == "low":
             boost -= 8
 
@@ -321,30 +420,52 @@ def calculate_intent_boost(
         if category == "promotion":
             boost -= 8
 
+    if intent["planned"]:
+
+        if record_status in {"plan", "planned", "possibility"}:
+            boost += 12
+
+        if record_status in {"completed", "dismissed"}:
+            boost -= 5
+
+        # Purchase plans are more relevant when the user
+        # explicitly asks about purchases they are planning.
+        if (
+            intent["purchases"]
+            and category in PURCHASE_CATEGORIES
+            and record_status in {"plan", "planned", "possibility"}
+        ):
+            boost += 8
+
+    if intent["movies"]:
+
+        record_type = str(
+            record.get("type", "")
+        ).lower()
+
+        if record_type in {"movie", "film"}:
+            boost += 12
+
+        if category in {"movie", "film"}:
+            boost += 12
+
     if intent["upcoming"]:
 
         if event_date:
-
             if event_date > current_date:
                 boost += 16
-
             elif event_date == current_date:
                 boost += 12
-
             else:
                 boost -= 8
 
         if deadline:
-
             if deadline > current_date:
                 boost += 18
-
             elif deadline == current_date:
                 boost += 14
-
-            else:
-                if requires_action:
-                    boost += 8
+            elif requires_action:
+                boost += 8
 
         if requires_action:
             boost += 8
@@ -359,10 +480,8 @@ def calculate_intent_boost(
 
             if deadline > current_date:
                 boost += 10
-
             elif deadline == current_date:
                 boost += 12
-
             elif requires_action:
                 boost += 10
 
@@ -405,68 +524,127 @@ def calculate_relevance(
     searchable = get_record_text(record)
 
     score = 0
+    lexical_score = 0
 
     for token in query_tokens:
 
         if token in searchable["title"]:
             score += 5
+            lexical_score += 5
 
         if token in searchable["attributes"]:
             score += 3
+            lexical_score += 3
 
         if token in searchable["type"]:
             score += 2
+            lexical_score += 2
 
         elif token in searchable["all"]:
             score += 1
+            lexical_score += 1
 
-    source_content = str(record.get("source_content", ""))
-    source_title = str(record.get("source_title", ""))
+    source_content = str(
+        record.get("source_content", "")
+    )
+
+    source_title = str(
+        record.get("source_title", "")
+    )
 
     source_tokens = tokenize(
         source_content + " " + source_title
     )
 
     for token in query_tokens:
+
         if token in source_tokens:
             score += 2
+            lexical_score += 2
 
-    normalized_phrase = " ".join(query_phrase.lower().split())
+    normalized_phrase = " ".join(
+        query_phrase.lower().split()
+    )
 
     if (
         len(normalized_phrase) > 3
         and normalized_phrase in searchable["full_text"]
     ):
         score += 5
+        lexical_score += 5
 
     if (
         normalized_phrase
         and normalized_phrase in source_content.lower()
     ):
         score += 5
+        lexical_score += 5
 
     if intent is None:
         intent = detect_query_intent(query_phrase)
 
-    if intent["email"] and record.get("source_type") == "email":
-        score += 12
+    # Intent-based retrieval is allowed when the record
+    # actually belongs to the requested category.
+    # This helps retrieve purchases even when the title
+    # doesn't literally contain the word "purchase".
+    attributes = record.get("attributes", {})
+
+    if not isinstance(attributes, dict):
+        attributes = {}
+
+    category = str(
+        attributes.get("event_category", "general")
+    ).lower()
+
+    record_type = str(
+        record.get("type", "")
+    ).lower()
+
+    category_match = False
+
+    if (
+        intent["purchases"]
+        and category in PURCHASE_CATEGORIES
+    ):
+        category_match = True
+
+    if (
+        intent["movies"]
+        and (
+            record_type in {"movie", "film"}
+            or category in {"movie", "film"}
+        )
+    ):
+        category_match = True
+
+    # Do not allow an arbitrary intent boost to make an
+    # unrelated record relevant.
+    if lexical_score == 0 and not category_match:
+        return 0
 
     current_date = datetime.now().astimezone().date()
 
     score += calculate_intent_boost(
         record,
         intent,
-        current_date
+        current_date,
     )
+
+    # A category match is independently useful evidence.
+    if category_match and lexical_score == 0:
+        score += 3
 
     return score
 
 
 def serialize_record(record: dict) -> dict:
+
     record["id"] = str(record.pop("_id"))
 
     if record.get("source_id"):
-        record["source_id"] = str(record["source_id"])
+        record["source_id"] = str(
+            record["source_id"]
+        )
 
     created_at = record.get("created_at")
 
@@ -480,11 +658,6 @@ async def attach_source_content(
     records: list,
     user_id: str,
 ) -> None:
-    """
-    Fetch original source documents belonging to this user.
-
-    Supports both ObjectId and string source_id values.
-    """
 
     if not records:
         return
@@ -515,7 +688,9 @@ async def attach_source_content(
         "user_id": user_id,
     })
 
-    sources = await cursor.to_list(length=len(source_ids))
+    sources = await cursor.to_list(
+        length=len(source_ids)
+    )
 
     source_map = {
         str(source["_id"]): source
@@ -525,7 +700,6 @@ async def attach_source_content(
     for record in records:
 
         source_id = record.get("source_id")
-
         source = source_map.get(str(source_id))
 
         if not source:
@@ -542,7 +716,7 @@ async def attach_source_content(
 
     logger.info(
         "Attached original source content to %d records.",
-        sum(bool(r.get("source_content")) for r in records)
+        sum(bool(r.get("source_content")) for r in records),
     )
 
 
@@ -558,7 +732,10 @@ async def retrieve_related_records(
     records_collection = mongodb.db["records"]
     relationships_collection = mongodb.db["relationships"]
 
-    seed_ids = [record["_id"] for record in seed_records]
+    seed_ids = [
+        record["_id"]
+        for record in seed_records
+    ]
 
     relationship_limit = min(limit * 5, 100)
 
@@ -573,7 +750,7 @@ async def retrieve_related_records(
             {
                 "status": "confirmed",
                 "user_id": user_id,
-            }
+            },
         ]
     }).limit(relationship_limit)
 
@@ -613,7 +790,9 @@ async def retrieve_related_records(
 
         metadata = {
             "related_record_id": str(related_id),
-            "relationship_type": relationship.get("relationship_type"),
+            "relationship_type": relationship.get(
+                "relationship_type"
+            ),
             "description": relationship.get("description"),
             "evidence": relationship.get("evidence"),
             "confidence": relationship.get("confidence"),
@@ -638,7 +817,8 @@ async def retrieve_related_records(
 
     for record in seed_records:
         record["relationships"] = relationship_metadata.get(
-            str(record["_id"]), []
+            str(record["_id"]),
+            [],
         )
 
     related_cursor = records_collection.find({
@@ -653,18 +833,19 @@ async def retrieve_related_records(
 
     for record in related_records:
         record["relationships"] = relationship_metadata.get(
-            str(record["_id"]), []
+            str(record["_id"]),
+            [],
         )
 
     await attach_source_content(
         related_records,
-        user_id
+        user_id,
     )
 
     logger.info(
         "Found %d related records from %d confirmed relationships.",
         len(related_records),
-        len(relationships)
+        len(relationships),
     )
 
     return related_records
@@ -677,14 +858,18 @@ async def retrieve_records(
 ) -> list:
     """
     Retrieve relevant personal records belonging to one user.
-    Rejected records are excluded.
+
+    Supports flexible natural-language matching while keeping
+    unrelated records and rejected records out of results.
     """
 
     if mongodb.db is None:
         raise RuntimeError("MongoDB is not connected.")
 
     if not user_id:
-        raise ValueError("User ID is required for record retrieval.")
+        raise ValueError(
+            "User ID is required for record retrieval."
+        )
 
     if not query or not query.strip():
         raise ValueError("Search query cannot be empty.")
@@ -696,11 +881,29 @@ async def retrieve_records(
 
     try:
 
-        normalized_query = " ".join(query.lower().split())
+        normalized_query = " ".join(
+            query.lower().split()
+        )
 
-        is_broad_query = any(
-            phrase in normalized_query
-            for phrase in BROAD_QUERY_PHRASES
+        original_tokens = tokenize(query)
+
+        is_broad_query = (
+            any(
+                phrase in normalized_query
+                for phrase in BROAD_QUERY_PHRASES
+            )
+            or (
+                not original_tokens
+                and any(
+                    word in normalized_query
+                    for word in (
+                        "information",
+                        "saved",
+                        "remember",
+                        "stored",
+                    )
+                )
+            )
         )
 
         base_filter = {
@@ -708,6 +911,8 @@ async def retrieve_records(
             "verification_status": {"$ne": "rejected"},
         }
 
+        # Broad inventory questions intentionally return a
+        # representative set of recent records.
         if is_broad_query:
 
             cursor = collection.find(
@@ -716,48 +921,47 @@ async def retrieve_records(
                 "created_at", -1
             ).limit(limit)
 
-            records = await cursor.to_list(length=limit)
+            records = await cursor.to_list(
+                length=limit
+            )
 
             await attach_source_content(
                 records,
-                user_id
+                user_id,
+            )
+
+            logger.info(
+                "Broad inventory query returned %d records "
+                "for user %s.",
+                len(records),
+                user_id,
             )
 
             return [
                 serialize_record(record)
                 for record in records
             ]
-
-        original_tokens = tokenize(query)
 
         if not original_tokens:
-
-            cursor = collection.find(
-                base_filter
-            ).sort(
-                "created_at", -1
-            ).limit(limit)
-
-            records = await cursor.to_list(length=limit)
-
-            await attach_source_content(
-                records,
-                user_id
+            logger.info(
+                "Query had no searchable tokens: %s",
+                query,
             )
+            return []
 
-            return [
-                serialize_record(record)
-                for record in records
-            ]
+        expanded_tokens = expand_query_tokens(
+            original_tokens
+        )
 
-        expanded_tokens = expand_query_tokens(original_tokens)
-
-        search_string = " ".join(sorted(expanded_tokens))
+        search_string = " ".join(
+            sorted(expanded_tokens)
+        )
 
         intent = detect_query_intent(query)
 
         candidate_records = {}
 
+        # MongoDB text search provides an initial candidate set.
         try:
 
             await collection.create_index(
@@ -766,7 +970,7 @@ async def retrieve_records(
                     ("type", "text"),
                     ("attributes", "text"),
                 ],
-                name="record_text_search"
+                name="record_text_search",
             )
 
             cursor = collection.find(
@@ -776,7 +980,7 @@ async def retrieve_records(
                 },
                 {
                     "score": {"$meta": "textScore"}
-                }
+                },
             ).sort(
                 [
                     ("score", {"$meta": "textScore"}),
@@ -784,7 +988,9 @@ async def retrieve_records(
                 ]
             ).limit(100)
 
-            text_records = await cursor.to_list(length=100)
+            text_records = await cursor.to_list(
+                length=100
+            )
 
             for record in text_records:
                 candidate_records[str(record["_id"])] = record
@@ -794,16 +1000,20 @@ async def retrieve_records(
             logger.warning(
                 "MongoDB text search unavailable. "
                 "Using record scanning instead.",
-                exc_info=True
+                exc_info=True,
             )
 
+        # Also inspect recent records so that source-content
+        # matches and normalized word variations are considered.
         recent_cursor = collection.find(
             base_filter
         ).sort(
             "created_at", -1
         ).limit(500)
 
-        recent_records = await recent_cursor.to_list(length=500)
+        recent_records = await recent_cursor.to_list(
+            length=500
+        )
 
         for record in recent_records:
             candidate_records[str(record["_id"])] = record
@@ -812,7 +1022,7 @@ async def retrieve_records(
 
         await attach_source_content(
             candidates,
-            user_id
+            user_id,
         )
 
         scored_records = []
@@ -822,26 +1032,39 @@ async def retrieve_records(
             record.pop("score", None)
 
             relevance = calculate_relevance(
-                original_tokens,
+                expanded_tokens,
                 record,
                 query,
-                intent
+                intent,
             )
 
-            if relevance > 0:
-                scored_records.append((relevance, record))
+            if relevance >= MIN_RELEVANCE_SCORE:
+                scored_records.append((
+                    relevance,
+                    record,
+                ))
 
         scored_records.sort(
             key=lambda item: (
                 item[0],
                 str(item[1].get("created_at") or ""),
             ),
-            reverse=True
+            reverse=True,
         )
 
         if not scored_records:
+
+            logger.info(
+                "No relevant records found. "
+                "Query: %s | Tokens: %s | Candidates: %d",
+                query,
+                sorted(expanded_tokens),
+                len(candidate_records),
+            )
+
             return []
 
+        # Only the strongest relevant records can seed relationships.
         seed_count = min(5, limit)
 
         seed_records = [
@@ -852,7 +1075,7 @@ async def retrieve_records(
         related_records = await retrieve_related_records(
             seed_records,
             limit,
-            user_id
+            user_id,
         )
 
         related_scored = []
@@ -860,17 +1083,21 @@ async def retrieve_records(
         for record in related_records:
 
             relevance = calculate_relevance(
-                original_tokens,
+                expanded_tokens,
                 record,
                 query,
-                intent
+                intent,
             )
 
-            related_scored.append((relevance, record))
+            if relevance >= MIN_RELATED_RELEVANCE_SCORE:
+                related_scored.append((
+                    relevance,
+                    record,
+                ))
 
         related_scored.sort(
             key=lambda item: item[0],
-            reverse=True
+            reverse=True,
         )
 
         results = []
@@ -888,7 +1115,7 @@ async def retrieve_records(
 
         related_limit = min(
             3,
-            max(0, limit // 4)
+            max(0, limit // 4),
         )
 
         related_added = 0
@@ -931,13 +1158,14 @@ async def retrieve_records(
         ]
 
         logger.info(
-            "Retrieved %d records from %d candidates "
-            "for user %s | Query: %s | Intent: %s",
+            "Retrieved %d relevant records from %d candidates "
+            "for user %s | Query: %s | Tokens: %s | Intent: %s",
             len(final_results),
             len(candidate_records),
             user_id,
             query,
-            intent
+            sorted(expanded_tokens),
+            intent,
         )
 
         return final_results
@@ -947,7 +1175,7 @@ async def retrieve_records(
         logger.exception(
             "Record retrieval failed for user %s, query: %s",
             user_id,
-            query
+            query,
         )
 
         raise

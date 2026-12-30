@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useRef, useState } from "react";
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 
 interface Source {
+  reference_number: number;
   record_id: string;
   title: string;
   verification_status: string;
@@ -49,13 +51,25 @@ export default function AssistantPage() {
 
     if (!userQuestion || loading) return;
 
+    // Capture the previous conversation before adding the new message.
+    const history = messages
+      .slice(-12)
+      .map((message) => ({
+        role: message.role,
+        content: message.content,
+      }));
+
     const userMessage: Message = {
       id: crypto.randomUUID(),
       role: "user",
       content: userQuestion,
     };
 
-    setMessages((previous) => [...previous, userMessage]);
+    setMessages((previous) => [
+      ...previous,
+      userMessage,
+    ]);
+
     setQuestion("");
     setError("");
     setLoading(true);
@@ -68,6 +82,7 @@ export default function AssistantPage() {
         },
         body: JSON.stringify({
           question: userQuestion,
+          history,
         }),
       });
 
@@ -90,19 +105,25 @@ export default function AssistantPage() {
         ...previous,
         assistantMessage,
       ]);
+
     } catch (err) {
+
       setError(
         err instanceof Error
           ? err.message
           : "Unable to connect to the assistant."
       );
+
     } finally {
+
       setLoading(false);
       inputRef.current?.focus();
     }
   }
 
-  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+  function handleSubmit(
+    event: React.FormEvent<HTMLFormElement>
+  ) {
     event.preventDefault();
     sendMessage();
   }
@@ -119,10 +140,13 @@ export default function AssistantPage() {
     switch (status) {
       case "confirmed":
         return "Confirmed";
+
       case "pending":
         return "Pending review";
+
       case "rejected":
         return "Rejected";
+
       default:
         return "Legacy record";
     }
@@ -132,10 +156,13 @@ export default function AssistantPage() {
     switch (status) {
       case "confirmed":
         return "bg-green-50 text-green-700";
+
       case "pending":
         return "bg-amber-50 text-amber-700";
+
       case "rejected":
         return "bg-red-50 text-red-700";
+
       default:
         return "bg-slate-100 text-slate-500";
     }
@@ -143,9 +170,11 @@ export default function AssistantPage() {
 
   return (
     <div className="max-w-5xl mx-auto min-h-[calc(100vh-4rem)] flex flex-col">
+
       <div className="flex items-center justify-between mb-8">
         <div>
           <div className="flex items-center gap-3 mb-2">
+
             <div className="w-11 h-11 rounded-xl bg-indigo-100 flex items-center justify-center">
               <Sparkles className="w-6 h-6 text-indigo-600" />
             </div>
@@ -159,6 +188,7 @@ export default function AssistantPage() {
                 Your information, remembered and connected.
               </p>
             </div>
+
           </div>
         </div>
 
@@ -174,9 +204,12 @@ export default function AssistantPage() {
       </div>
 
       <div className="flex-1 bg-white border border-slate-200 rounded-2xl shadow-sm flex flex-col overflow-hidden">
+
         <div className="flex-1 p-5 sm:p-8 space-y-6">
+
           {messages.length === 0 && (
             <div className="min-h-[430px] flex flex-col items-center justify-center text-center">
+
               <div className="w-16 h-16 rounded-2xl bg-indigo-50 flex items-center justify-center mb-5">
                 <Bot className="w-9 h-9 text-indigo-600" />
               </div>
@@ -204,6 +237,7 @@ export default function AssistantPage() {
                   </button>
                 ))}
               </div>
+
             </div>
           )}
 
@@ -216,6 +250,7 @@ export default function AssistantPage() {
                   : "justify-start"
               }`}
             >
+
               {message.role === "assistant" && (
                 <div className="w-9 h-9 shrink-0 rounded-xl bg-indigo-100 flex items-center justify-center">
                   <Bot className="w-5 h-5 text-indigo-600" />
@@ -223,6 +258,7 @@ export default function AssistantPage() {
               )}
 
               <div className="max-w-[85%] min-w-0">
+
                 <div
                   className={`rounded-2xl px-4 py-3 text-sm leading-7 whitespace-pre-wrap ${
                     message.role === "user"
@@ -236,7 +272,9 @@ export default function AssistantPage() {
                 {message.role === "assistant" &&
                   message.sources &&
                   message.sources.length > 0 && (
+
                     <div className="mt-3 p-4 rounded-xl border border-slate-200 bg-white">
+
                       <div className="flex items-center gap-2 mb-3">
                         <Database className="w-4 h-4 text-indigo-500" />
 
@@ -250,18 +288,21 @@ export default function AssistantPage() {
                       </div>
 
                       <div className="space-y-3">
-                        {message.sources.map((source, index) => (
+                        {message.sources.map((source) => (
+
                           <div
                             key={source.record_id}
                             className="flex items-start gap-3 p-3 rounded-lg bg-slate-50 border border-slate-100"
                           >
+
                             <div className="w-7 h-7 shrink-0 rounded-lg bg-indigo-100 flex items-center justify-center">
                               <span className="text-xs font-semibold text-indigo-700">
-                                {index + 1}
+                                {source.reference_number}
                               </span>
                             </div>
 
                             <div className="flex-1 min-w-0">
+
                               <div className="flex items-start gap-2">
                                 <FileText className="w-4 h-4 shrink-0 text-slate-400 mt-0.5" />
 
@@ -281,17 +322,21 @@ export default function AssistantPage() {
                                   )}
                                 </span>
                               </div>
+
                             </div>
                           </div>
+
                         ))}
                       </div>
 
                       <p className="text-xs text-slate-400 mt-3">
-                        These are the saved records retrieved
-                        to help answer your question.
+                        These records were cited as supporting
+                        information in this answer.
                       </p>
+
                     </div>
                   )}
+
               </div>
 
               {message.role === "user" && (
@@ -299,11 +344,13 @@ export default function AssistantPage() {
                   <User className="w-5 h-5 text-slate-600" />
                 </div>
               )}
+
             </div>
           ))}
 
           {loading && (
             <div className="flex items-center gap-3">
+
               <div className="w-9 h-9 rounded-xl bg-indigo-100 flex items-center justify-center">
                 <Bot className="w-5 h-5 text-indigo-600" />
               </div>
@@ -315,6 +362,7 @@ export default function AssistantPage() {
                   Thinking...
                 </span>
               </div>
+
             </div>
           )}
 
@@ -324,10 +372,16 @@ export default function AssistantPage() {
               {error}
             </div>
           )}
+
         </div>
 
         <div className="border-t border-slate-200 p-4 sm:p-5">
-          <form onSubmit={handleSubmit} className="flex gap-3 items-end">
+
+          <form
+            onSubmit={handleSubmit}
+            className="flex gap-3 items-end"
+          >
+
             <textarea
               ref={inputRef}
               value={question}
@@ -358,12 +412,14 @@ export default function AssistantPage() {
                 <Send className="w-5 h-5" />
               )}
             </button>
+
           </form>
 
           <p className="text-xs text-slate-400 text-center mt-3">
-            Answers are generated using information retrieved
-            from your saved records.
+            Answers use your saved records and relevant
+            conversation context.
           </p>
+
         </div>
       </div>
     </div>

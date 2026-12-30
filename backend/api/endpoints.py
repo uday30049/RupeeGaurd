@@ -19,7 +19,7 @@ from fastapi import (
 )
 from fastapi.responses import StreamingResponse
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.database import mongodb
 from backend.services.auth_dependencies import get_current_user
@@ -74,8 +74,14 @@ class ReviewRecordRequest(BaseModel):
     attributes: Optional[dict] = None
 
 
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
 class AskRequest(BaseModel):
     question: str
+    history: list[ChatMessage] = Field(default_factory=list)
 
 
 # --------------------------------------------------
@@ -1372,8 +1378,12 @@ async def ask_assistant(
 
     try:
         result = await answer_question(
-            request.question,
-            user_id,
+            question=request.question,
+            user_id=user_id,
+            history=[
+                message.model_dump()
+                for message in request.history[-12:]
+            ],
         )
 
         return {
@@ -1395,4 +1405,124 @@ async def ask_assistant(
         raise HTTPException(
             status_code=500,
             detail="Failed to process your question.",
+        ) from error
+
+# --------------------------------------------------
+# DELETE RECORD AND ITS ORIGINAL SOURCE
+# --------------------------------------------------
+
+@router.delete("/records/{record_id}")
+async def delete_record(
+    record_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    ensure_database()
+
+    user_id = get_user_id(current_user)
+
+    try:
+        object_id = ObjectId(record_id)
+
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid record ID.",
+        )
+
+    records_collection = mongodb.db["records"]
+    actions_collection = mongodb.db["actions"]
+    relationships_collection = mongodb.db["relationships"]
+    sources_collection = mongodb.db["sources"]
+
+    try:
+        record = await records_collection.find_one(
+            {
+                "_id": object_id,
+                "user_id": user_id,
+            }
+        )
+
+        if record is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Record not found.",
+            )
+
+        source_id = record.get("source_id")
+
+        # Delete actions created from this record.
+        await actions_collection.delete_many(
+            {
+                "user_id": user_id,
+                "source_record_id": object_id,
+            }
+        )
+
+        # Delete relationships involving this record.
+        await relationships_collection.delete_many(
+            {
+                "user_id": user_id,
+                "$or": [
+                    {"record_a_id": object_id},
+                    {"record_b_id": object_id},
+                ],
+            }
+        )
+
+        # Delete the record itself.
+        await records_collection.delete_one(
+            {
+                "_id": object_id,
+                "user_id": user_id,
+            }
+        )
+
+        source_deleted = False
+
+        # Delete the original source only when no other records
+        # belonging to this user still reference it.
+        if source_id is not None:
+            remaining_reference = await records_collection.find_one(
+                {
+                    "user_id": user_id,
+                    "source_id": source_id,
+                },
+                {"_id": 1},
+            )
+
+            if remaining_reference is None:
+                await sources_collection.delete_one(
+                    {
+                        "_id": source_id,
+                        "user_id": user_id,
+                    }
+                )
+                source_deleted = True
+
+        logger.info(
+            "Record %s deleted for user %s. Source deleted: %s",
+            record_id,
+            user_id,
+            source_deleted,
+        )
+
+        return {
+            "status": "success",
+            "message": "Information permanently deleted.",
+            "record_id": record_id,
+            "source_deleted": source_deleted,
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+        logger.exception(
+            "Failed to delete record: %s",
+            record_id,
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to delete information.",
         ) from error

@@ -50,10 +50,10 @@ export default function AppShell({
   }
 
   return (
-    <div className="min-h-screen flex bg-slate-50">
+    <div className="flex h-screen overflow-hidden bg-slate-50">
       <Sidebar />
 
-      <main className="flex-1 min-w-0 p-6 lg:p-8">
+      <main className="flex-1 min-w-0 h-screen overflow-y-auto p-6 lg:p-8">
         {children}
       </main>
     </div>

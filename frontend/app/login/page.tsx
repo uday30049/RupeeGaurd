@@ -3,6 +3,7 @@
 
 import { FormEvent, useState } from "react";
 import Link from "next/link";
+import { Loader2 } from "lucide-react";
 import { useAuth } from "../../components/AuthProvider";
 import GoogleSignInButton from "../../components/GoogleSignInButton";
 
@@ -13,6 +14,7 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -32,7 +34,17 @@ export default function LoginPage() {
 
   async function handleGoogleLogin(credential: string) {
     setError("");
-    await googleLogin(credential);
+    setGoogleSubmitting(true);
+
+    try {
+      await googleLogin(credential);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Google login failed."
+      );
+    } finally {
+      setGoogleSubmitting(false);
+    }
   }
 
   return (
@@ -95,7 +107,7 @@ export default function LoginPage() {
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || googleSubmitting}
             className="w-full rounded-lg bg-slate-950 px-4 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {submitting ? "Signing in..." : "Sign in"}
@@ -109,6 +121,19 @@ export default function LoginPage() {
         </div>
 
         <GoogleSignInButton onCredential={handleGoogleLogin} />
+
+        {googleSubmitting && (
+          <div className="mt-4 flex items-center justify-center gap-2 text-sm font-medium text-slate-600">
+            <Loader2 size={16} className="animate-spin" />
+            Signing in with Google...
+          </div>
+        )}
+
+        {error && googleSubmitting === false && (
+          <p className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">
+            {error}
+          </p>
+        )}
 
         <p className="mt-7 text-center text-sm text-slate-500">
           Don't have an account?{" "}

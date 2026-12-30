@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -7,13 +8,15 @@ import {
   Database,
   Loader2,
   CheckCircle2,
-  XCircle,
   Clock,
   RefreshCw,
   FileText,
   AlertCircle,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 
 interface RecordItem {
@@ -28,7 +31,9 @@ interface RecordItem {
   created_at?: string;
 }
 
-type FilterType = "all" | "pending" | "confirmed" | "rejected";
+type FilterType = "all" | "pending" | "confirmed";
+
+const RECORDS_PER_PAGE = 8;
 
 const HIDDEN_FIELD_PATTERN =
   /^(id|_id|source_id|record_id|user_id|uuid|embedding|metadata|raw_text|extracted_text|file_data|content|confidence_score|internal_id|created_at|updated_at)$/i;
@@ -103,9 +108,7 @@ function formatValue(value: unknown, key = ""): string {
     return Object.entries(value as Record<string, unknown>)
       .map(([nestedKey, nestedValue]) => {
         const formatted = formatValue(nestedValue, nestedKey);
-        return formatted
-          ? `${formatLabel(nestedKey)}: ${formatted}`
-          : "";
+        return formatted ? `${formatLabel(nestedKey)}: ${formatted}` : "";
       })
       .filter(Boolean)
       .join(" · ");
@@ -182,18 +185,67 @@ function getDisplayEntries(attributes?: Record<string, unknown>) {
   };
 }
 
+function getStatusLabel(status: string): string {
+  return status === "confirmed" ? "Verified" : "Needs review";
+}
+
+/**
+ * Returns the record creation timestamp.
+ *
+ * First preference: created_at.
+ * Fallback: timestamp embedded in MongoDB ObjectId.
+ */
+function getRecordTimestamp(record: RecordItem): number {
+  if (record.created_at) {
+    const parsedDate = new Date(record.created_at).getTime();
+
+    if (Number.isFinite(parsedDate)) {
+      return parsedDate;
+    }
+  }
+
+  // MongoDB ObjectIds contain their creation timestamp
+  // in the first 8 hexadecimal characters.
+  if (/^[a-fA-F0-9]{24}$/.test(record._id)) {
+    const timestamp = Number.parseInt(record._id.substring(0, 8), 16);
+
+    if (Number.isFinite(timestamp)) {
+      return timestamp * 1000;
+    }
+  }
+
+  return 0;
+}
+
+/**
+ * Sort newest records first.
+ * ObjectId is used as a secondary tie-breaker.
+ */
+function sortRecordsNewestFirst(records: RecordItem[]): RecordItem[] {
+  return [...records].sort((a, b) => {
+    const timestampDifference =
+      getRecordTimestamp(b) - getRecordTimestamp(a);
+
+    if (timestampDifference !== 0) {
+      return timestampDifference;
+    }
+
+    return b._id.localeCompare(a._id);
+  });
+}
+
 export default function MyInformationPage() {
   const { apiFetch } = useAuth();
 
   const [records, setRecords] = useState<RecordItem[]>([]);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<FilterType>("all");
+  const [currentPage, setCurrentPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [targetRecordId, setTargetRecordId] = useState<string | null>(null);
 
-  // Read the record ID passed from Personal Insights.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const recordId = params.get("recordId");
@@ -216,8 +268,20 @@ export default function MyInformationPage() {
 
       const data = await response.json();
 
-      setRecords(Array.isArray(data) ? data : data.records || []);
+      const fetchedRecords: RecordItem[] = Array.isArray(data)
+        ? data
+        : data.records || [];
+
+      const visibleRecords = fetchedRecords.filter(
+        (record) => record.verification_status !== "rejected"
+      );
+
+      const sortedRecords = sortRecordsNewestFirst(visibleRecords);
+
+      setRecords(sortedRecords);
     } catch (err) {
+      console.error("Fetch records error:", err);
+
       setError(
         err instanceof Error
           ? err.message
@@ -231,66 +295,6 @@ export default function MyInformationPage() {
   useEffect(() => {
     fetchRecords();
   }, [fetchRecords]);
-
-  // Scroll to the selected record after records have loaded.
-  useEffect(() => {
-    if (loading || !targetRecordId || records.length === 0) return;
-
-    const recordExists = records.some(
-      (record) => record._id === targetRecordId
-    );
-
-    if (!recordExists) return;
-
-    const timer = window.setTimeout(() => {
-      const element = document.getElementById(
-        `record-${targetRecordId}`
-      );
-
-      element?.scrollIntoView({
-        behavior: "smooth",
-        block: "center",
-      });
-    }, 300);
-
-    return () => window.clearTimeout(timer);
-  }, [loading, targetRecordId, records]);
-
-  const handleReview = async (
-    recordId: string,
-    action: "confirm" | "reject"
-  ) => {
-    setUpdatingId(recordId);
-    setError("");
-
-    try {
-      const response = await apiFetch(
-        `/api/records/${recordId}/review`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ action }),
-        }
-      );
-
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.detail || "Unable to update record.");
-      }
-
-      await fetchRecords();
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to update this record."
-      );
-    } finally {
-      setUpdatingId(null);
-    }
-  };
 
   const getVerificationStatus = (record: RecordItem) => {
     return record.verification_status || "pending";
@@ -320,6 +324,146 @@ export default function MyInformationPage() {
     });
   }, [records, search, filter]);
 
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredRecords.length / RECORDS_PER_PAGE)
+  );
+
+  const paginatedRecords = useMemo(() => {
+    const startIndex = (currentPage - 1) * RECORDS_PER_PAGE;
+
+    return filteredRecords.slice(
+      startIndex,
+      startIndex + RECORDS_PER_PAGE
+    );
+  }, [filteredRecords, currentPage]);
+
+  // Scroll to the top of the records section when the page changes.
+  useEffect(() => {
+    const recordsSection = document.getElementById("records-section");
+
+    recordsSection?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
+  }, [currentPage]);
+
+  const startRecord =
+    filteredRecords.length === 0
+      ? 0
+      : (currentPage - 1) * RECORDS_PER_PAGE + 1;
+
+  const endRecord = Math.min(
+    currentPage * RECORDS_PER_PAGE,
+    filteredRecords.length
+  );
+
+  const handleSearchChange = (value: string) => {
+    setSearch(value);
+    setCurrentPage(1);
+  };
+
+  const handleFilterChange = (value: FilterType) => {
+    setFilter(value);
+    setCurrentPage(1);
+  };
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
+  useEffect(() => {
+    if (loading || !targetRecordId || filteredRecords.length === 0) {
+      return;
+    }
+
+    const targetIndex = filteredRecords.findIndex(
+      (record) => record._id === targetRecordId
+    );
+
+    if (targetIndex === -1) return;
+
+    const targetPage =
+      Math.floor(targetIndex / RECORDS_PER_PAGE) + 1;
+
+    setCurrentPage(targetPage);
+  }, [loading, targetRecordId, filteredRecords]);
+
+  useEffect(() => {
+    if (
+      loading ||
+      !targetRecordId ||
+      !paginatedRecords.some(
+        (record) => record._id === targetRecordId
+      )
+    ) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      const element = document.getElementById(
+        `record-${targetRecordId}`
+      );
+
+      element?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+    }, 300);
+
+    return () => window.clearTimeout(timer);
+  }, [loading, targetRecordId, paginatedRecords]);
+
+  const handleReview = async (
+    recordId: string,
+    action: "confirm" | "reject"
+  ) => {
+    setUpdatingId(recordId);
+    setError("");
+
+    try {
+      const response =
+        action === "reject"
+          ? await apiFetch(`/api/records/${recordId}`, {
+              method: "DELETE",
+            })
+          : await apiFetch(`/api/records/${recordId}/review`, {
+              method: "PATCH",
+              headers: {
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({ action: "confirm" }),
+            });
+
+      if (!response.ok) {
+        let message = "Unable to update information.";
+
+        try {
+          const data = await response.json();
+          message = data.detail || message;
+        } catch {
+          // Keep the fallback message.
+        }
+
+        throw new Error(message);
+      }
+
+      await fetchRecords();
+    } catch (err) {
+      console.error("Review action error:", err);
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to update this record."
+      );
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
   const counts = {
     all: records.length,
     pending: records.filter(
@@ -328,31 +472,20 @@ export default function MyInformationPage() {
     confirmed: records.filter(
       (r) => getVerificationStatus(r) === "confirmed"
     ).length,
-    rejected: records.filter(
-      (r) => getVerificationStatus(r) === "rejected"
-    ).length,
   };
 
   const getStatusStyle = (status: string) => {
-    switch (status) {
-      case "confirmed":
-        return "bg-green-100 text-green-700";
-      case "rejected":
-        return "bg-red-100 text-red-700";
-      default:
-        return "bg-amber-100 text-amber-700";
-    }
+    return status === "confirmed"
+      ? "bg-green-100 text-green-700"
+      : "bg-amber-100 text-amber-700";
   };
 
   const getStatusIcon = (status: string) => {
-    switch (status) {
-      case "confirmed":
-        return <CheckCircle2 className="w-4 h-4" />;
-      case "rejected":
-        return <XCircle className="w-4 h-4" />;
-      default:
-        return <Clock className="w-4 h-4" />;
-    }
+    return status === "confirmed" ? (
+      <CheckCircle2 className="w-4 h-4" />
+    ) : (
+      <Clock className="w-4 h-4" />
+    );
   };
 
   const highlightedRecordExists =
@@ -361,7 +494,6 @@ export default function MyInformationPage() {
 
   return (
     <div className="max-w-6xl mx-auto space-y-8">
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 text-purple-600 mb-2">
@@ -392,7 +524,6 @@ export default function MyInformationPage() {
         </button>
       </div>
 
-      {/* Insight navigation notice */}
       {targetRecordId && (
         <div className="flex items-start gap-3 p-4 rounded-xl bg-purple-50 border border-purple-200">
           <Sparkles className="w-5 h-5 text-purple-600 shrink-0 mt-0.5" />
@@ -413,20 +544,17 @@ export default function MyInformationPage() {
         </div>
       )}
 
-      {/* Summary cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
         {[
           { label: "Total Records", value: counts.all },
-          { label: "Pending Review", value: counts.pending },
-          { label: "Confirmed", value: counts.confirmed },
-          { label: "Rejected", value: counts.rejected },
+          { label: "Needs Review", value: counts.pending },
+          { label: "Verified", value: counts.confirmed },
         ].map((item) => (
           <div
             key={item.label}
             className="bg-white border border-slate-200 rounded-xl p-5"
           >
             <p className="text-sm text-slate-500">{item.label}</p>
-
             <p className="text-2xl font-bold text-slate-900 mt-2">
               {item.value}
             </p>
@@ -434,14 +562,13 @@ export default function MyInformationPage() {
         ))}
       </div>
 
-      {/* Search and filters */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
         <div className="relative">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400" />
 
           <input
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => handleSearchChange(e.target.value)}
             placeholder="Search your saved information..."
             className="w-full border border-slate-300 rounded-lg pl-10 pr-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500"
           />
@@ -451,14 +578,13 @@ export default function MyInformationPage() {
           {(
             [
               ["all", "All"],
-              ["pending", "Pending"],
-              ["confirmed", "Confirmed"],
-              ["rejected", "Rejected"],
+              ["pending", "Needs review"],
+              ["confirmed", "Verified"],
             ] as [FilterType, string][]
           ).map(([value, label]) => (
             <button
               key={value}
-              onClick={() => setFilter(value)}
+              onClick={() => handleFilterChange(value)}
               className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
                 filter === value
                   ? "bg-purple-600 text-white"
@@ -471,7 +597,6 @@ export default function MyInformationPage() {
         </div>
       </div>
 
-      {/* Error */}
       {error && (
         <div className="flex items-start gap-2 p-4 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">
           <AlertCircle className="w-5 h-5 shrink-0" />
@@ -479,7 +604,6 @@ export default function MyInformationPage() {
         </div>
       )}
 
-      {/* Records */}
       {loading ? (
         <div className="flex justify-center items-center py-20">
           <Loader2 className="w-8 h-8 animate-spin text-purple-600" />
@@ -499,12 +623,29 @@ export default function MyInformationPage() {
           </p>
         </div>
       ) : (
-        <div className="space-y-4">
-          <p className="text-sm text-slate-500">
-            Showing {filteredRecords.length} of {records.length} records
-          </p>
+        <div
+          id="records-section"
+          className="space-y-4 scroll-mt-6"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <p className="text-sm text-slate-500">
+              Showing{" "}
+              <span className="font-semibold text-slate-700">
+                {startRecord}-{endRecord}
+              </span>{" "}
+              of{" "}
+              <span className="font-semibold text-slate-700">
+                {filteredRecords.length}
+              </span>{" "}
+              matching records
+            </p>
 
-          {filteredRecords.map((record) => {
+            <p className="text-xs text-slate-400">
+              Page {currentPage} of {totalPages}
+            </p>
+          </div>
+
+          {paginatedRecords.map((record) => {
             const verificationStatus = getVerificationStatus(record);
             const isUpdating = updatingId === record._id;
             const displayEntries = getDisplayEntries(record.attributes);
@@ -520,7 +661,6 @@ export default function MyInformationPage() {
                     : "border-slate-200"
                 }`}
               >
-                {/* Highlight label */}
                 {isHighlighted && (
                   <div className="flex items-center gap-2 text-purple-700 text-xs font-semibold">
                     <Sparkles className="w-4 h-4" />
@@ -560,16 +700,15 @@ export default function MyInformationPage() {
                   </div>
 
                   <span
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold capitalize shrink-0 ${getStatusStyle(
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 ${getStatusStyle(
                       verificationStatus
                     )}`}
                   >
                     {getStatusIcon(verificationStatus)}
-                    {verificationStatus}
+                    {getStatusLabel(verificationStatus)}
                   </span>
                 </div>
 
-                {/* Primary attributes */}
                 {displayEntries.primary.length > 0 ? (
                   <div className="grid sm:grid-cols-2 gap-3">
                     {displayEntries.primary.map((item) => (
@@ -593,12 +732,10 @@ export default function MyInformationPage() {
                   </p>
                 )}
 
-                {/* Additional attributes */}
                 {displayEntries.additional.length > 0 && (
                   <details className="group rounded-lg border border-slate-200">
                     <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-sm font-medium text-slate-600 hover:bg-slate-50">
                       Show more details
-
                       <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180" />
                     </summary>
 
@@ -628,45 +765,118 @@ export default function MyInformationPage() {
                     </p>
                   )}
 
-                {/* Review buttons */}
                 {verificationStatus === "pending" && (
-                  <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4">
-                    <button
-                      onClick={() =>
-                        handleReview(record._id, "reject")
-                      }
-                      disabled={isUpdating}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-red-200 text-red-600 text-sm font-medium hover:bg-red-50 disabled:opacity-50"
-                    >
-                      <XCircle className="w-4 h-4" />
-                      Reject
-                    </button>
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-t border-slate-100 pt-4">
+                    <p className="text-xs text-slate-500">
+                      Is this information accurate?
+                    </p>
 
-                    <button
-                      onClick={() =>
-                        handleReview(record._id, "confirm")
-                      }
-                      disabled={isUpdating}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-green-600 text-white text-sm font-medium hover:bg-green-700 disabled:opacity-50"
-                    >
-                      {isUpdating ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <CheckCircle2 className="w-4 h-4" />
-                      )}
-                      Confirm
-                    </button>
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <button
+                        onClick={() =>
+                          handleReview(record._id, "reject")
+                        }
+                        disabled={isUpdating}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 text-slate-600 text-sm font-medium hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        {isUpdating ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-4 h-4" />
+                        )}
+                        Don't keep this
+                      </button>
+
+                      <button
+                        onClick={() =>
+                          handleReview(record._id, "confirm")
+                        }
+                        disabled={isUpdating}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-green-600 text-white text-sm font-medium hover:bg-green-700 disabled:opacity-50"
+                      >
+                        {isUpdating ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-4 h-4" />
+                        )}
+                        Looks correct
+                      </button>
+                    </div>
                   </div>
                 )}
 
                 {isUpdating && (
                   <p className="text-xs text-slate-400 text-right">
-                    Updating record...
+                    Updating information...
                   </p>
                 )}
               </div>
             );
           })}
+
+          {totalPages > 1 && (
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-4 bg-white border border-slate-200 rounded-xl px-4 py-4">
+              <p className="text-sm text-slate-500">
+                Page{" "}
+                <span className="font-semibold text-slate-800">
+                  {currentPage}
+                </span>{" "}
+                of{" "}
+                <span className="font-semibold text-slate-800">
+                  {totalPages}
+                </span>
+              </p>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() =>
+                    setCurrentPage((page) => Math.max(1, page - 1))
+                  }
+                  disabled={currentPage === 1}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  Previous
+                </button>
+
+                <div className="flex items-center gap-1">
+                  {Array.from(
+                    { length: totalPages },
+                    (_, index) => index + 1
+                  ).map((page) => (
+                    <button
+                      key={page}
+                      onClick={() => setCurrentPage(page)}
+                      aria-label={`Go to page ${page}`}
+                      aria-current={
+                        currentPage === page ? "page" : undefined
+                      }
+                      className={`w-9 h-9 rounded-lg text-sm font-medium transition-colors ${
+                        currentPage === page
+                          ? "bg-purple-600 text-white"
+                          : "text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      {page}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  onClick={() =>
+                    setCurrentPage((page) =>
+                      Math.min(totalPages, page + 1)
+                    )
+                  }
+                  disabled={currentPage === totalPages}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  Next
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -35,8 +36,8 @@ type FilterType = "all" | "suggested" | "pending" | "completed" | "dismissed";
 
 const FILTERS: { label: string; value: FilterType }[] = [
   { label: "All", value: "all" },
-  { label: "Suggested", value: "suggested" },
-  { label: "Pending", value: "pending" },
+  { label: "Suggested Actions", value: "suggested" },
+  { label: "Your Actions", value: "pending" },
   { label: "Completed", value: "completed" },
   { label: "Dismissed", value: "dismissed" },
 ];
@@ -230,10 +231,16 @@ export default function ActionsPage() {
   }, [actions]);
 
   const filteredActions = useMemo(() => {
-    if (activeFilter === "all") return actions;
+  if (activeFilter === "all") {
+    return actions.filter(
+      (action) =>
+        action.status === "suggested" ||
+        action.status === "pending"
+    );
+  }
 
-    return actions.filter((action) => action.status === activeFilter);
-  }, [actions, activeFilter]);
+  return actions.filter((action) => action.status === activeFilter);
+}, [actions, activeFilter]);
 
   const sortedActions = useMemo(() => {
     return [...filteredActions].sort((a, b) => {
@@ -328,17 +335,17 @@ export default function ActionsPage() {
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <SummaryCard
-            title="Suggested"
+            title="Suggested Actions"
             count={counts.suggested}
-            description="Waiting for your approval"
+            description="Waiting for you to decide"
             icon={<ListTodo size={21} />}
             iconStyle="bg-purple-100 text-purple-700"
           />
 
           <SummaryCard
-            title="Pending"
+            title="Your Actions"
             count={counts.pending}
-            description="Actions to be completed"
+            description="Actions you're tracking"
             icon={<Clock size={21} />}
             iconStyle="bg-blue-100 text-blue-700"
           />
@@ -365,11 +372,11 @@ export default function ActionsPage() {
             <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
               <div>
                 <h2 className="text-lg font-bold text-slate-900">
-                  Your Actions
+                  Action Center
                 </h2>
 
                 <p className="mt-1 text-sm text-slate-500">
-                  Review and manage your AI-generated action suggestions.
+                  Review suggested actions or manage the ones you're tracking.
                 </p>
               </div>
 
@@ -413,7 +420,11 @@ export default function ActionsPage() {
               <p className="mt-2 max-w-sm text-sm text-slate-500">
                 {activeFilter === "all"
                   ? "Your action list is empty. Add information and extract actions to get started."
-                  : `You don't have any ${activeFilter} actions right now.`}
+                  : activeFilter === "suggested"
+                    ? "There are no suggested actions waiting for your review."
+                    : activeFilter === "pending"
+                      ? "You're not tracking any actions right now."
+                      : `You don't have any ${activeFilter} actions right now.`}
               </p>
             </div>
           ) : (
@@ -446,7 +457,11 @@ export default function ActionsPage() {
                           <span
                             className={`rounded-md px-2.5 py-1 text-xs font-semibold capitalize ${getStatusStyle(action.status)}`}
                           >
-                            {action.status}
+                            {action.status === "suggested"
+                              ? "Suggested"
+                              : action.status === "pending"
+                                ? "Tracking"
+                                : action.status}
                           </span>
 
                           {action.priority && (
@@ -516,7 +531,7 @@ export default function ActionsPage() {
                               ) : (
                                 <Check size={15} />
                               )}
-                              Confirm
+                              Track this
                             </button>
 
                             <button
@@ -525,7 +540,7 @@ export default function ActionsPage() {
                               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
                             >
                               <X size={15} />
-                              Dismiss
+                              Dismiss suggestion
                             </button>
                           </>
                         )}
@@ -568,7 +583,7 @@ export default function ActionsPage() {
         </div>
 
         <p className="text-center text-xs text-slate-400">
-          AI-generated suggestions always require your approval before becoming pending actions.
+          You decide which AI-generated suggestions to track. Nothing becomes an active action without your approval.
         </p>
       </div>
     </div>
